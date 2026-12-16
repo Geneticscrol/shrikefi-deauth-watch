@@ -1,0 +1,81 @@
+menu "Deauth Watch"
+
+config DEAUTH_WATCH_CHANNELS
+    string "Channel list"
+    default "1,6,11"
+    help
+        Comma-separated 2.4 GHz channels to hop, from 1 to 13.
+        The default is 1, 6 and 11. A longer list spends less time
+        on each channel, so a short burst is easier to miss.
+
+config DEAUTH_WATCH_DWELL_MS
+    int "Dwell time per channel (ms)"
+    default 250
+    range 50 5000
+    help
+        How long the radio stays on one channel before hopping.
+
+config DEAUTH_WATCH_FLOOD_THRESHOLD
+    int "Deauth or disassoc frames before an alert"
+    default 10
+    range 2 500
+    help
+        Counted separately for deauth and disassoc, per BSSID and channel,
+        inside the window below. A normal disconnect is a few frames.
+        Raise this if a busy room alerts when nothing is wrong.
+
+config DEAUTH_WATCH_WINDOW_MS
+    int "Flood window (ms)"
+    default 5000
+    range 200 60000
+    help
+        Frames older than this no longer count toward the threshold.
+        The window restarts when it expires.
+
+config DEAUTH_WATCH_COOLDOWN_MS
+    int "Per-target alert cooldown (ms)"
+    default 15000
+    range 1000 300000
+    help
+        After an alert for one BSSID or SSID, that same alert stays quiet
+        for this long. The LED stays on through the cooldown after the
+        fast blink.
+
+config DEAUTH_WATCH_ALERT_HOLD_MS
+    int "LED fast-blink time (ms)"
+    default 3000
+    range 200 30000
+    help
+        How long the LED blinks quickly after an alert, before the
+        solid cooldown.
+
+config DEAUTH_WATCH_TWIN_MIN_BSSIDS
+    int "Distinct BSSIDs before an evil-twin alert"
+    default 2
+    range 2 8
+    help
+        Same SSID seen from at least this many BSSIDs that are not on
+        the allowlist. Two of your own access points with one SSID will
+        alert unless both BSSIDs are allowlisted.
+
+config DEAUTH_WATCH_ALLOWLIST
+    string "SSID allowlist"
+    default ""
+    help
+        Optional. Format:
+        SSID=aa:bb:cc:dd:ee:ff,11:22:33:44:55:66;Other=aa:aa:aa:aa:aa:01
+        Up to 8 SSIDs, 4 MAC addresses each, 180 characters.
+        An allowlisted SSID from any other BSSID raises a rogue alert.
+        SSIDs cannot contain '=' or ';' or a comma.
+        Empty disables the rogue check. The multiple-BSSID check still runs.
+        A mesh or repeater needs every real BSSID listed, or it looks like
+        a twin.
+
+config DEAUTH_WATCH_BLE_NAME
+    string "BLE device name"
+    default "ShrikeFi-Watch"
+    help
+        Name shown in nRF Connect. Kept to 20 characters in the firmware
+        so it fits in the advertising packet.
+
+endmenu

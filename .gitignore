@@ -1,0 +1,13 @@
+build/
+dist/
+sdkconfig
+sdkconfig.old
+sdkconfig.ci
+managed_components/
+dependencies.lock
+.cache/
+test/host/test_detect
+test/host/test_frame
+test/host/test_config
+test/host/test_format
+*.o
