@@ -14,6 +14,7 @@ typedef struct {
     uint8_t bssid[6];
     uint8_t ssid_len;
     char ssid[WATCH_SSID_MAX + 1];
+    uint8_t security;
 } sniffer_frame_t;
 
 typedef void (*sniffer_frame_fn)(const sniffer_frame_t *frame, void *ctx);

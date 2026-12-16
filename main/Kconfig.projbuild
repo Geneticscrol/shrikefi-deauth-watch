@@ -43,13 +43,15 @@ config DEAUTH_WATCH_DISASSOC_WINDOW_MS
     range 200 60000
 
 config DEAUTH_WATCH_BEACON_THRESHOLD
-    int "New SSIDs or BSSIDs before a beacon flood alert"
+    int "New BSSID and SSID pairs before a beacon flood alert"
     default 8
     range 2 16
     help
-        Distinct beacon SSIDs, or distinct beacon BSSIDs, inside the beacon
-        window. A room with many of your own access points can trip this.
-        Raise it if that happens.
+        A beacon counts only the first time that BSSID and SSID are seen.
+        Each channel waits 30 seconds after boot, or after the channel
+        list changes, before new pairs can alert. Repeats of an access
+        point already heard do not count. The board remembers 64 pairs.
+        A full table does not drop an old pair to count a new one.
 
 config DEAUTH_WATCH_BEACON_WINDOW_MS
     int "Beacon flood window (ms)"
@@ -92,9 +94,10 @@ config DEAUTH_WATCH_TWIN_MIN_BSSIDS
     default 2
     range 2 8
     help
-        Same SSID seen from at least this many BSSIDs that are not on
-        the allowlist. Two of your own access points with one SSID will
-        alert unless both BSSIDs are allowlisted.
+        Same visible SSID from at least this many physical access points
+        that were not already heard in the first 30 seconds after boot.
+        Addresses that belong to one radio count as one. An empty or
+        hidden SSID does not count.
 
 config DEAUTH_WATCH_ALLOWLIST
     string "SSID allowlist"
@@ -103,11 +106,11 @@ config DEAUTH_WATCH_ALLOWLIST
         Optional. Format:
         SSID=aa:bb:cc:dd:ee:ff,11:22:33:44:55:66;Other=aa:aa:aa:aa:aa:01
         Up to 8 SSIDs, 4 MAC addresses each, 180 characters.
-        An allowlisted SSID from any other BSSID raises a rogue alert.
-        SSIDs cannot contain '=' or ';' or a comma.
-        Empty disables the rogue check. The multiple-BSSID check still runs.
-        A mesh or repeater needs every real BSSID listed, or it looks like
-        a twin.
+        An allowlisted SSID from a different physical access point raises
+        a rogue alert. A virtual address of a listed radio counts as that
+        radio. SSIDs cannot contain '=' or ';' or a comma.
+        Empty disables the rogue check. The multiple-access-point check
+        still runs, after the 30 second learn window at boot.
 
 config DEAUTH_WATCH_BLE_NAME
     string "BLE device name"

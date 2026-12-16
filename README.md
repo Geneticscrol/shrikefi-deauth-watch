@@ -22,12 +22,14 @@ BLE advertising is transmit, in the Bluetooth sense. That is how the phone finds
 | --- | --- |
 | Board | Vicharak Shrike-Fi |
 | Chip | ESP32-S3, 240 MHz |
-| Flash | 4 MB, DIO, 80 MHz (boots on a 4 MB part and on an 8 MB part) |
+| Flash | 8 MB, DIO, 80 MHz |
 | LED | GPIO21, active high |
 | Console | USB Serial/JTAG on the native USB-C port, VID `303A` PID `1001` |
 | Radio | 2.4 GHz only. No 5 GHz. |
 
 The country setting is India, channels 1 to 13, because that is where this board is from. The hop list still decides which of those channels are used. Default is 1, 6 and 11.
+
+The flash header is 8 MB because the board that was flashed reports 8 MB. A 4 MB header made the boot log warn that the chip was larger, then keep using 4 MB. A 4 MB part will not boot this image: the header is larger than the chip, and the ROM stops. The partition table is unchanged and still fits in the first 3 MB.
 
 GPIO 8, 9, 10, 11, 12 and 13 go to the FPGA. This firmware does not drive them.
 
@@ -83,7 +85,7 @@ NVS is not erased by a normal flash, so a config you saved over BLE survives a r
 A merged image is flashed by itself at offset `0x0`. Do not also flash the bootloader on top of it.
 
 ```sh
-python -m esptool --chip esp32s3 -p PORT -b 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size 4MB 0x0 build/shrikefi-deauth-watch.bin
+python -m esptool --chip esp32s3 -p PORT -b 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size 8MB 0x0 build/shrikefi-deauth-watch.bin
 ```
 
 ### Release asset for shrikefi-webflasher
@@ -98,7 +100,7 @@ When a `v*` tag is pushed (after this workflow is on `main`), GitHub Actions att
 | `shrikefi-deauth-watch-app.bin` | `0x10000` |
 | `flash_layout.txt` | notes for the same offsets |
 
-Chip settings for that image: esp32s3, 4 MB flash, DIO, 80 MHz.
+Chip settings for that image: esp32s3, 8 MB flash, DIO, 80 MHz.
 
 ## Configure
 
@@ -112,11 +114,11 @@ Chip settings for that image: esp32s3, 4 MB flash, DIO, 80 MHz.
 | Deauth window | 5000 ms | When the window expires the deauth count starts over. |
 | Disassoc threshold | 10 | Same idea, counted on its own. |
 | Disassoc window | 5000 ms | Separate from the deauth window. |
-| Beacon flood | 8 names or BSSIDs in 10000 ms | New beacon SSIDs, or new beacon BSSIDs, in one window. A room full of your own access points can trip this. Raise it if that happens. |
+| Beacon flood | 8 new pairs in 10000 ms | A BSSID and SSID together, the first time that pair is seen, after a 30 second warm-up on that channel. A normal access point beaconing about ten times a second does not count again. |
 | Probe responses | 3 SSIDs in 10000 ms | One BSSID answering probes for this many different names. A normal access point answers for one name. |
 | Cooldown | 15000 ms | Same target stays quiet this long after an alert. |
 | LED hold | 3000 ms | The alert pattern runs, then the LED stays on for the cooldown. |
-| Twin BSSIDs | 2 | Same SSID from this many BSSIDs that are not allowlisted. |
+| Twin BSSIDs | 2 | Same visible SSID from this many physical access points that were not already in the room during the first 30 seconds after boot. |
 | Allowlist | empty | See below. |
 | BLE name | `ShrikeFi-Watch` | Truncated to 20 characters on the air. |
 | Fixed BLE passkey | off | Leave this off. Each board makes its own passkey. See Pairing. |
@@ -129,7 +131,11 @@ The allowlist string looks like this:
 MyWifi=aa:bb:cc:dd:ee:ff,11:22:33:44:55:66;Other=02:00:00:00:00:01
 ```
 
-Up to 8 SSIDs, 4 MAC addresses each, 180 characters. SSIDs cannot contain `=`, `;`, or a comma. An empty allowlist turns off the rogue-BSSID check. The "same name, several BSSIDs" check still runs. If you have a mesh or a repeater, list every real BSSID or your own network looks like a twin.
+Up to 8 SSIDs, 4 MAC addresses each, 180 characters. SSIDs cannot contain `=`, `;`, or a comma. An empty allowlist turns off the rogue-BSSID check. The "same name, several access points" check still runs.
+
+One radio often advertises more than one address. Those count as one access point when they differ only in the first octet or the locally administered bit, when the last five octets match, or when the last three octets match and only the low nibble of the last octet differs. A virtual interface on your own router is that case. An empty or hidden name is not a second access point.
+
+For the first 30 seconds after boot, access points that are already on the air are remembered and do not raise a twin alert. An access point that shows up later, with a name you already heard and an address that is not the same radio, does. A mesh node or a repeater that is on when you power the board is learned with the room. One that joins later still alerts unless its address matches an allowlisted radio for that name. A virtual address of a radio you already listed counts as that radio, so you do not have to list every virtual address.
 
 You can change the same knobs from the phone after it has paired, or from the serial CLI. A write that the board accepts is stored in NVS and is still there after reboot. `{"reset":1}` drops the saved copy and goes back to the menuconfig defaults. `reset` wins if you send other fields in the same object. It does not wipe the passkey or the alert history. A write from a phone that has not paired is rejected.
 
@@ -137,7 +143,7 @@ The old `"save":1` field is still accepted. It does not change anything, because
 
 One BLE write is small (240 bytes). Set the allowlist in its own write if you are also changing the channel list.
 
-Changing a threshold, a window, the cooldown, or the twin minimum clears the counters for every detector. The allowlist and the channel list do not.
+Changing a threshold, a window, the cooldown, or the twin minimum clears the in-window counters. Names already learned stay learned, so saving a setting does not make the room look new. Changing the channel list clears the beacon table and the twin memory, because the board is about to hear a different set of radios. Changing only the dwell does not. The 30 second warm-up and the 30 second learn window are compiled in. They are not menu items.
 
 ## BLE
 
@@ -156,18 +162,18 @@ The service UUID is also in the scan response. The name is in the advertising pa
 Alert notify (and a read of the same characteristic, which returns the last alert, or `{}` if there has not been one):
 
 ```json
-{"schema":2,"type":"deauth_flood","channel":6,"bssid":"aa:bb:cc:dd:ee:ff","ssid":"Lab","count":10,"rssi":-55,"uptime":3}
+{"schema":2,"type":"deauth_flood","channel":6,"bssid":"aa:bb:cc:dd:ee:ff","ssid":"Lab","count":10,"rssi":-55,"uptime":3,"boot":4}
 ```
 
 `type` is one of `deauth_flood`, `disassoc_flood`, `evil_twin`, `rogue_bssid`, `beacon_flood`, `probe_spoof`.
 
 - `deauth_flood` and `disassoc_flood`: `count` is how many frames of that kind were seen for this BSSID on this channel inside the window. `ssid` is filled in when a beacon or probe response for that BSSID was already seen, otherwise it is empty. Deauth frames themselves do not carry an SSID.
-- `evil_twin`: the same SSID from at least `twin_min` BSSIDs that are not on the allowlist. `count` is how many of those BSSIDs are remembered (up to 8). `bssid` is the one that tripped it.
-- `rogue_bssid`: the SSID is on the allowlist and this BSSID is not. `count` is 1.
-- `beacon_flood`: this many new beacon SSIDs, or new beacon BSSIDs, showed up inside the beacon window. `count` is the larger of those two. A hidden SSID still counts as a BSSID.
+- `evil_twin`: the same visible SSID from at least `twin_min` physical access points, and the one that tripped it was not in the room during the first 30 seconds after boot. `count` is how many of those access points are not on the allowlist (up to 8). `bssid` is the one that tripped it. `confidence` is `high` or `low`. High means this radio is open and another one stored for the same name is protected, or the other way around, or its RSSI is at least 20 dB away from every other radio already stored for that name. A loud router and a weak neighbour do not make every later radio high by themselves. Low still alerts. Other alert types do not have `confidence`.
+- `rogue_bssid`: the SSID is on the allowlist and this access point is not the same radio as a listed address. `count` is 1.
+- `beacon_flood`: this many BSSID and SSID pairs were seen for the first time, inside the beacon window, after that channel's 30 second warm-up. `count` is how many new pairs. A repeat of a pair already in the table does not count. The table holds 64 pairs. When it is full, a further pair is not counted, because dropping an old one would make that old one look new the next time it beacons.
 - `probe_spoof`: one BSSID sent probe responses for several different SSIDs inside the probe window. `count` is how many names. An empty SSID does not count. This is the pattern where one radio answers as if it were many networks.
 
-`channel` is the channel the frame was received on. `rssi` is that frame. `uptime` is seconds since boot.
+`channel` is the channel the frame was received on. `rssi` is that frame. `uptime` is seconds since this boot. `boot` is a counter stored in flash, starting at 1, so an alert from an earlier power cycle is not this one. `alerts clear` wipes the history and keeps the counter.
 
 A hidden SSID (length zero) is ignored for the twin and rogue checks. Lots of networks hide the name, and they are not the same network.
 
@@ -190,7 +196,7 @@ A write can send one field. Unknown keys are ignored. A value outside the menuco
 History read, newest alert first, up to 32:
 
 ```json
-{"schema":2,"alerts":[{"schema":2,"type":"deauth_flood","channel":6,"bssid":"aa:bb:cc:dd:ee:ff","ssid":"Lab","count":10,"rssi":-55,"uptime":3}]}
+{"schema":2,"alerts":[{"schema":2,"type":"deauth_flood","channel":6,"bssid":"aa:bb:cc:dd:ee:ff","ssid":"Lab","count":10,"rssi":-55,"uptime":3,"boot":4}]}
 ```
 
 The ring lives in RAM and is also written to NVS, so a reboot still has it. A BLE read is capped. If the phone cannot be given every alert, the object ends with `"truncated":1` and the newest ones are the ones that fit. The serial command `alerts` prints the full ring. `alerts clear` wipes RAM and the stored copy.
@@ -284,7 +290,7 @@ watch: listening ch=6 deauth=0 disassoc=0 beacons=12 probes=1 alerts=0 led=idle
 An alert:
 
 ```text
-watch: alert evil_twin ch=6 bssid=02:10:20:30:40:02 ssid=Lab count=2 rssi=-50
+watch: alert evil_twin ch=6 bssid=02:10:20:30:40:02 ssid=Lab count=2 rssi=-50 boot=4
 ```
 
 Wi-Fi driver logs are turned down to warnings so this is readable.
@@ -322,13 +328,13 @@ The release job is part of the workflow file. It runs after that file is on `mai
 7. On Alert (`...0002`), tap the notify subscribe button (the one with several arrows). Leave it on.
 8. Use a second phone, or another access point you own, as the extra AP. The OnePlus is busy running nRF Connect, so it is a poor choice for the hotspot in the same test.
 
-Evil twin, on your own gear: set the second phone's hotspot SSID to the same name as your own router, for a minute, near the board. Within a few hop cycles the serial log and the notify should show `evil_twin`. Turn the hotspot off when you are done.
+Evil twin, on your own gear: boot the board with only your own router on, and wait about 30 seconds so that router is learned. Then set the second phone's hotspot SSID to the same name, for a minute, near the board. Within a few hop cycles the serial log and the notify should show `evil_twin`. If the hotspot is already on at boot, it is learned with the room and does not alert. Turn the hotspot off when you are done.
 
 Rogue BSSID: put your router's real BSSID in the allowlist (it is on the sticker, or in the router's admin page) for that same SSID, save it, then start your own hotspot with the same SSID. That save is a config write, so pair first. The Pairing section has the OnePlus steps. The hotspot's BSSID is not on the list, so the type should be `rogue_bssid`.
 
-If both of your own access points share a name on purpose (a mesh, a repeater), list every BSSID. Otherwise the board will keep alerting, which is what it is supposed to do when it cannot tell them apart.
+If both of your own access points share a name on purpose (a mesh, a repeater) and both are on at boot, they are learned and stay quiet. One that appears later still alerts. A virtual address of your router, the kind that only flips the first octet or the low nibble of the last octet, is the same radio and does not alert.
 
-A busy room can also trip the flood counter, and a room with many of your own access points can trip `beacon_flood`. Raise that threshold if idle alerts show up and you were not running a test.
+A quiet room should not raise `beacon_flood`. The counter is new BSSID and SSID pairs after the warm-up, not beacons per second. A burst of access points that were not there before still alerts.
 
 The web page that shows the same JSON in a browser is `dashboard.html` in [shrikefi-webflasher](https://github.com/Geneticscrol/shrikefi-webflasher). It uses Web Bluetooth. I have not connected it to a phone or a board from this repo. The page's own tests only check that it parses the schema 2 JSON.
 

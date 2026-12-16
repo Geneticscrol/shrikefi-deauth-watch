@@ -75,7 +75,8 @@ int watch_alert_format(const watch_alert_t *alert, uint32_t uptime_s, char *dst,
 {
     char bssid[18];
     char prefix[128];
-    char suffix[48];
+    char suffix[96];
+    char extra[32];
     size_t used;
     int n;
     const char *type_name;
@@ -94,8 +95,13 @@ int watch_alert_format(const watch_alert_t *alert, uint32_t uptime_s, char *dst,
     if (n < 0 || (size_t)n >= sizeof(prefix)) {
         return -1;
     }
-    n = snprintf(suffix, sizeof(suffix), "\",\"count\":%u,\"rssi\":%d,\"uptime\":%" PRIu32 "}",
-                 alert->count, (int)alert->rssi, uptime_s);
+    extra[0] = '\0';
+    if (alert->type == WATCH_ALERT_EVIL_TWIN) {
+        snprintf(extra, sizeof(extra), ",\"confidence\":\"%s\"",
+                 alert->confidence == WATCH_CONF_HIGH ? "high" : "low");
+    }
+    n = snprintf(suffix, sizeof(suffix), "\",\"count\":%u,\"rssi\":%d,\"uptime\":%" PRIu32 ",\"boot\":%u%s}",
+                 alert->count, (int)alert->rssi, uptime_s, (unsigned)alert->boot, extra);
     if (n < 0 || (size_t)n >= sizeof(suffix)) {
         return -1;
     }

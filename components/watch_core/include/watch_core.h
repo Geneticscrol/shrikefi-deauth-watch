@@ -8,6 +8,9 @@
 #define WATCH_FW_VERSION "0.2.0"
 #define WATCH_JSON_SCHEMA 2
 #define WATCH_HISTORY_MAX 32
+/* NVS blob: version byte, count, then 50-byte records. Older blobs
+ * (a count byte and 48-byte records, no boot field) still load. */
+#define WATCH_HISTORY_BLOB_MAX (2 + WATCH_HISTORY_MAX * 50)
 
 #define WATCH_SSID_MAX 32
 #define WATCH_CHANNELS_MAX 13
@@ -31,6 +34,14 @@
 #define WATCH_TWIN_MAX_BSSIDS 8
 #define WATCH_BEACON_THRESHOLD_MAX 16
 #define WATCH_PROBE_THRESHOLD_MAX 8
+/* Per channel, after boot or a channel-list change, beacon names seen
+ * in this window fill the baseline and do not count as a flood. */
+#define WATCH_BEACON_WARMUP_MS 30000
+#define WATCH_BEACON_BASELINE 64
+/* Same-SSID BSSIDs seen in this window after boot are the room's own
+ * access points. A twin is one that shows up after the window. */
+#define WATCH_TWIN_LEARN_MS 30000
+#define WATCH_TWIN_RSSI_JUMP 20
 
 /* GATT UUIDs, 128-bit, standard string form.
  * Service  8a1c0001-4e57-4b21-9c30-5f1a2b3c4d5e
@@ -75,6 +86,14 @@ typedef enum {
     WATCH_FRAME_PROBE_RESP = 4,
 } watch_frame_kind_t;
 
+#define WATCH_SEC_UNKNOWN 0
+#define WATCH_SEC_OPEN 1
+#define WATCH_SEC_PROTECTED 2
+
+#define WATCH_CONF_NONE 0
+#define WATCH_CONF_LOW 1
+#define WATCH_CONF_HIGH 2
+
 typedef struct {
     watch_alert_type_t type;
     uint8_t channel;
@@ -83,6 +102,8 @@ typedef struct {
     char ssid[WATCH_SSID_MAX + 1];
     uint16_t count;
     int8_t rssi;
+    uint16_t boot;
+    uint8_t confidence;
 } watch_alert_t;
 
 typedef struct {
@@ -91,6 +112,7 @@ typedef struct {
     uint8_t ssid_len;
     char ssid[WATCH_SSID_MAX + 1];
     int has_ssid;
+    uint8_t security;
 } watch_parsed_t;
 
 typedef struct watch_detect watch_detect_t;
@@ -106,10 +128,14 @@ int watch_detect_set_allowlist(watch_detect_t *det, const char *spec, char *err,
 int watch_allowlist_valid(const char *spec, char *err, size_t err_len);
 
 /* Returns 1 and fills alert, or 0 when the frame is counted but quiet.
- * ssid may be NULL when ssid_len is 0. */
+ * ssid may be NULL when ssid_len is 0. security is WATCH_SEC_*. */
 int watch_detect_observe(watch_detect_t *det, uint32_t now_ms, watch_frame_kind_t kind,
                          uint8_t channel, const uint8_t bssid[6], const char *ssid,
-                         uint8_t ssid_len, int8_t rssi, watch_alert_t *alert);
+                         uint8_t ssid_len, int8_t rssi, uint8_t security, watch_alert_t *alert);
+
+/* Drops the learned access points. Call this when the channel list changes
+ * so the next dwell fills the baseline again instead of alerting. */
+void watch_detect_note_channels_changed(watch_detect_t *det);
 
 /* Returns 1 when mpdu is a beacon, probe response, deauth, or disassoc
  * with a usable BSSID. len is the MPDU length without the FCS. */

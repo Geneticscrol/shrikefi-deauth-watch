@@ -21,7 +21,7 @@ static void test_alert_json(void)
     char buf[256];
     const char *expect =
         "{\"schema\":2,\"type\":\"deauth_flood\",\"channel\":6,\"bssid\":\"aa:bb:cc:dd:ee:ff\","
-        "\"ssid\":\"Lab\",\"count\":10,\"rssi\":-55,\"uptime\":3}";
+        "\"ssid\":\"Lab\",\"count\":10,\"rssi\":-55,\"uptime\":3,\"boot\":0}";
     memset(&a, 0, sizeof(a));
     a.type = WATCH_ALERT_DEAUTH_FLOOD;
     a.channel = 6;
@@ -55,6 +55,10 @@ static void test_alert_json(void)
     a.ssid_len = 3;
     CHECK(watch_alert_format(&a, 1, buf, sizeof(buf)) > 0);
     CHECK(strstr(buf, "\"type\":\"evil_twin\"") != NULL);
+    CHECK(strstr(buf, "\"confidence\":\"low\"") != NULL);
+    a.confidence = WATCH_CONF_HIGH;
+    CHECK(watch_alert_format(&a, 1, buf, sizeof(buf)) > 0);
+    CHECK(strstr(buf, "\"confidence\":\"high\"") != NULL);
     a.type = WATCH_ALERT_ROGUE_BSSID;
     CHECK(watch_alert_format(&a, 1, buf, sizeof(buf)) > 0);
     CHECK(strstr(buf, "\"type\":\"rogue_bssid\"") != NULL);
@@ -111,7 +115,7 @@ static void test_history_ring(void)
 {
     watch_history_t hist;
     watch_alert_t a;
-    uint8_t blob[1 + 32 * 48];
+    uint8_t blob[2 + 32 * 50];
     char json[8192];
     int truncated = 0;
     int i;
@@ -123,6 +127,7 @@ static void test_history_ring(void)
     a.bssid[5] = 1;
     memcpy(a.ssid, "Lab", 3);
     a.ssid_len = 3;
+    a.boot = 4;
     for (i = 0; i < 34; i++) {
         a.count = (uint16_t)i;
         a.rssi = (int8_t)(-30 - (i % 20));
@@ -130,8 +135,9 @@ static void test_history_ring(void)
     }
     CHECK(hist.count == 32);
     n = watch_history_export(&hist, blob, sizeof(blob));
-    CHECK(n == 1 + 32 * 48);
-    CHECK(blob[0] == 32);
+    CHECK(n == 2 + 32 * 50);
+    CHECK(blob[0] == 0xB2);
+    CHECK(blob[1] == 32);
     watch_history_clear(&hist);
     CHECK(watch_history_import(&hist, blob, n) == 0);
     CHECK(hist.count == 32);
@@ -141,8 +147,20 @@ static void test_history_ring(void)
     CHECK(strstr(json, "\"alerts\":[{\"schema\":2") == json + (sizeof("{\"schema\":2,\"alerts\":[") - 1) ||
           strstr(json, "\"count\":33") < strstr(json, "\"count\":32"));
     CHECK(strstr(json, "\"count\":33") != NULL);
+    CHECK(strstr(json, "\"boot\":4") != NULL);
     CHECK(watch_history_format(&hist, json, 700, &truncated) > 0);
     CHECK(truncated == 1);
+    {
+        uint8_t old[1 + 48];
+        memset(old, 0, sizeof(old));
+        old[0] = 1;
+        old[1] = WATCH_ALERT_DEAUTH_FLOOD;
+        old[2] = 6;
+        watch_history_clear(&hist);
+        CHECK(watch_history_import(&hist, old, sizeof(old)) == 0);
+        CHECK(watch_history_format(&hist, json, sizeof(json), &truncated) > 0);
+        CHECK(strstr(json, "\"boot\":0") != NULL);
+    }
 }
 
 int main(void)

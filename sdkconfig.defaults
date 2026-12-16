@@ -1,11 +1,12 @@
 CONFIG_IDF_TARGET="esp32s3"
 
-# 4 MB DIO at 80 MHz, same choice as Cloakshrike. The image boots on a
-# 4 MB part and on the 8 MB part some Shrike-Fi schematics show.
+# 8 MB DIO at 80 MHz. The board that was flashed reports 8 MB. A 4 MB
+# header made the boot log warn and then keep using 4 MB. A 4 MB chip
+# will not boot this image, because the header is larger than the part.
 CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
-CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
-CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="8MB"
 
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"

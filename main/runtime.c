@@ -43,6 +43,8 @@ static watch_history_t s_hist;
 static watch_chan_t s_chans[13];
 static uint32_t s_passkey;
 static int s_passkey_fixed;
+static uint16_t s_boot;
+static char s_channels_applied[WATCH_CHANNEL_SPEC_MAX + 1];
 
 static uint32_t now_ms(void)
 {
@@ -59,6 +61,18 @@ static int hop_from_spec(const char *spec, uint8_t *channels, size_t *n_out)
     return watch_channels_parse(spec, channels, WATCH_CHANNELS_MAX, n_out);
 }
 
+static void remember_channels(const char *spec)
+{
+    if (spec == NULL) {
+        spec = "";
+    }
+    if (s_channels_applied[0] != '\0' && strcmp(s_channels_applied, spec) != 0 && s_det != NULL) {
+        watch_detect_note_channels_changed(s_det);
+        ESP_LOGI(TAG, "channel list changed, beacon and twin baselines cleared");
+    }
+    snprintf(s_channels_applied, sizeof(s_channels_applied), "%s", spec);
+}
+
 static void apply_hop_locked(void)
 {
     uint8_t channels[WATCH_CHANNELS_MAX];
@@ -66,6 +80,7 @@ static void apply_hop_locked(void)
     if (hop_from_spec(s_cfg.channels, channels, &n) != 0) {
         return;
     }
+    remember_channels(s_cfg.channels);
     sniffer_set_hop(channels, n, s_cfg.dwell_ms);
 }
 
@@ -237,7 +252,7 @@ static void nvs_clear(void)
 static void history_load(void)
 {
     nvs_handle_t h;
-    uint8_t blob[1 + WATCH_HISTORY_MAX * 48];
+    uint8_t blob[WATCH_HISTORY_BLOB_MAX];
     size_t len = sizeof(blob);
     watch_history_clear(&s_hist);
     if (nvs_open("watch_hist", NVS_READONLY, &h) != ESP_OK) {
@@ -249,7 +264,7 @@ static void history_load(void)
     nvs_close(h);
 }
 
-static uint8_t s_hist_blob[1 + WATCH_HISTORY_MAX * 48];
+static uint8_t s_hist_blob[WATCH_HISTORY_BLOB_MAX];
 
 static void history_store(size_t n)
 {
@@ -287,6 +302,28 @@ static void note_channel(uint8_t channel, watch_frame_kind_t kind, int8_t rssi)
     default:
         break;
     }
+}
+
+static void load_boot(void)
+{
+    nvs_handle_t h;
+    uint32_t n = 0;
+    if (nvs_open("watch_hist", NVS_READWRITE, &h) != ESP_OK) {
+        s_boot = 1;
+        ESP_LOGW(TAG, "boot counter not stored, using 1");
+        return;
+    }
+    if (nvs_get_u32(h, "boot", &n) != ESP_OK) {
+        n = 0;
+    }
+    if (n < 0xffffu) {
+        n++;
+    }
+    s_boot = (uint16_t)n;
+    nvs_set_u32(h, "boot", n);
+    nvs_commit(h);
+    nvs_close(h);
+    ESP_LOGI(TAG, "boot %" PRIu32, n);
 }
 
 static void load_passkey(void)
@@ -344,6 +381,7 @@ void runtime_init(void)
     nvs_load(&s_cfg);
     s_det = watch_detect_create(&s_cfg.limits);
     history_load();
+    load_boot();
     load_passkey();
     snprintf(s_last_alert, sizeof(s_last_alert), "{\"schema\":2}");
     if (s_det != NULL) {
@@ -362,6 +400,7 @@ void runtime_start_radio(void)
         channels[2] = 11;
         n = 3;
     }
+    remember_channels(s_cfg.channels);
     ESP_ERROR_CHECK(sniffer_start(channels, n, s_cfg.dwell_ms, runtime_on_frame, NULL));
 }
 
@@ -410,9 +449,10 @@ void runtime_on_frame(const sniffer_frame_t *frame, void *ctx)
     }
     note_channel(frame->channel, frame->kind, frame->rssi);
     hit = watch_detect_observe(s_det, now, frame->kind, frame->channel, frame->bssid,
-                               frame->ssid, frame->ssid_len, frame->rssi, &alert);
+                               frame->ssid, frame->ssid_len, frame->rssi, frame->security, &alert);
     if (hit == 1) {
         s_alerts++;
+        alert.boot = s_boot;
         if (watch_alert_format(&alert, uptime_s(), s_last_alert, sizeof(s_last_alert)) < 0) {
             snprintf(s_last_alert, sizeof(s_last_alert), "{}");
         }
@@ -429,9 +469,10 @@ void runtime_on_frame(const sniffer_frame_t *frame, void *ctx)
     history_store(hist_n);
     led_note_alert(now, hold, cool, alert.type);
     watch_format_bssid(alert.bssid, bssid);
-    ESP_LOGW(TAG, "alert %s ch=%u bssid=%s ssid=%s count=%u rssi=%d",
+    ESP_LOGW(TAG, "alert %s ch=%u bssid=%s ssid=%s count=%u rssi=%d boot=%u",
              watch_alert_type_name(alert.type), alert.channel, bssid,
-             alert.ssid_len > 0 ? alert.ssid : "", alert.count, (int)alert.rssi);
+             alert.ssid_len > 0 ? alert.ssid : "", alert.count, (int)alert.rssi,
+             (unsigned)alert.boot);
     if (ble_svc_notify(json) != 0) {
         ESP_LOGI(TAG, "alert logged, no BLE subscriber");
     }
@@ -638,6 +679,7 @@ void runtime_alerts_clear(void)
     xSemaphoreGive(s_mu);
     if (nvs_open("watch_hist", NVS_READWRITE, &h) == ESP_OK) {
         nvs_erase_all(h);
+        nvs_set_u32(h, "boot", s_boot);
         nvs_commit(h);
         nvs_close(h);
     }

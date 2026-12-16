@@ -9,12 +9,12 @@ Do not describe or show a way to generate deauth frames in the video. If you alr
 - [ ] Board close-up on a desk, both USB-C ports visible, the user LED visible. A ruler or a coin in frame is enough to show scale.
 - [ ] USB cable in the native USB port (the one that enumerates as USB JTAG/serial, VID 303A).
 - [ ] `idf.py menuconfig` open on the Deauth Watch menu, so the channel list, threshold, window, and allowlist are readable.
-- [ ] Serial log at boot. The lines should include `receive only: promiscuous sniff, the radio does not transmit`, firmware `0.2.0`, and the five UUIDs. Cover the passkey digits.
+- [ ] Serial log at boot. The lines should include `receive only: promiscuous sniff, the radio does not transmit`, firmware `0.2.0` (the `app_init` line `App version` should say `0.2.0` as well), a `boot` count, and the five UUIDs. Cover the passkey digits. There should be no flash-size warning about a header smaller than the chip.
 - [ ] Serial log of a periodic `listening ch=` line while the board is idle, so channel hopping is visible across two or three lines.
 - [ ] Serial log of one `alert` line. Prefer an `evil_twin` or `rogue_bssid` from your own hotspot test, because that does not need extra equipment.
 - [ ] nRF Connect scanner on the OnePlus 11, with `ShrikeFi-Watch` in the list.
 - [ ] nRF Connect connected, status characteristic expanded, JSON readable (`schema` 2, `mode`, `channel`, counters, `uptime`, `version` 0.2.0, and `channels` if any traffic was seen).
-- [ ] nRF Connect with notify turned on for the alert characteristic, and one JSON notify visible (`type`, `channel`, `bssid`, `ssid`, `count`, `rssi`, `uptime`).
+- [ ] nRF Connect with notify turned on for the alert characteristic, and one JSON notify visible (`type`, `channel`, `bssid`, `ssid`, `count`, `rssi`, `uptime`, `boot`). An `evil_twin` notify also has `confidence`.
 - [ ] Optional: the config characteristic after a paired write, and the value read back, so it is obvious the threshold or channel list changed.
 - [ ] nRF Connect showing a rejected config write before pairing. The error should read Insufficient Authentication or Insufficient Encryption, and the value should be unchanged.
 - [ ] The Android pairing dialog on the OnePlus 11, with the passkey field visible. If you changed the passkey away from the placeholder, cover the digits.
@@ -30,7 +30,7 @@ Do not describe or show a way to generate deauth frames in the video. If you alr
 
 - [ ] LED idle: one short flash, then off for about two seconds. Say that this is the listening state.
 - [ ] LED alert: the pattern for that type (see the README table) for about three seconds, then solid on (cooldown). One clip can cover both if you leave it running. If you can catch two types, film them separately so the patterns are not the same clip.
-- [ ] Phone: scan, connect, read status, subscribe to alert, then bring up a second access point you own with the same SSID. Keep the notify JSON in frame when it arrives.
+- [ ] Phone: scan, connect, read status, subscribe to alert. Wait about 30 seconds after boot so the router you already have is learned, then bring up a second access point you own with the same SSID. Keep the notify JSON in frame when it arrives.
 - [ ] Serial monitor in the same window of time as the notify, so the log line and the phone match.
 
 ## What a good clip shows

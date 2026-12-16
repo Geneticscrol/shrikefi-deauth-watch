@@ -74,6 +74,27 @@ static void test_beacon_ssid(void)
     CHECK(p.has_ssid == 1);
     CHECK(p.ssid_len == 3);
     CHECK(strcmp(p.ssid, "Lab") == 0);
+    CHECK(p.security == WATCH_SEC_OPEN);
+}
+
+static void test_beacon_rsn_is_protected(void)
+{
+    uint8_t frm[48];
+    watch_parsed_t p;
+    memset(frm, 0, sizeof(frm));
+    frm[0] = 0x80;
+    frm[34] = 0x11;
+    put_mac(frm + 16, 0x02, 0x10, 0x20, 0x30, 0x40, 0x60);
+    frm[36] = 0;
+    frm[37] = 3;
+    memcpy(frm + 38, "Lab", 3);
+    frm[41] = 48;
+    frm[42] = 2;
+    frm[43] = 0x01;
+    frm[44] = 0x00;
+    CHECK(watch_frame_parse(frm, 45, &p) == 1);
+    CHECK(p.ssid_len == 3);
+    CHECK(p.security == WATCH_SEC_PROTECTED);
 }
 
 static void test_probe_response_and_truncated_ie(void)
@@ -142,9 +163,9 @@ static void test_parsed_deauth_reaches_the_detector(void)
     l.twin_min_bssids = 2;
     d = watch_detect_create(&l);
     for (i = 0; i < 3; i++) {
-        CHECK(watch_detect_observe(d, (uint32_t)i * 10, p.kind, 6, p.bssid, p.ssid, p.ssid_len, -60, &a) == 0);
+        CHECK(watch_detect_observe(d, (uint32_t)i * 10, p.kind, 6, p.bssid, p.ssid, p.ssid_len, -60, 0, &a) == 0);
     }
-    CHECK(watch_detect_observe(d, 40, p.kind, 6, p.bssid, p.ssid, p.ssid_len, -60, &a) == 1);
+    CHECK(watch_detect_observe(d, 40, p.kind, 6, p.bssid, p.ssid, p.ssid_len, -60, 0, &a) == 1);
     CHECK(a.type == WATCH_ALERT_DEAUTH_FLOOD);
     CHECK(a.count == 4);
     watch_detect_destroy(d);
@@ -155,6 +176,7 @@ int main(void)
     test_deauth_uses_addr3();
     test_broadcast_addr3_falls_back_to_addr2();
     test_beacon_ssid();
+    test_beacon_rsn_is_protected();
     test_probe_response_and_truncated_ie();
     test_protected_beacon_hides_ssid();
     test_rejects();

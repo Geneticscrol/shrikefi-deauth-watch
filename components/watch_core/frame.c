@@ -28,34 +28,44 @@ static void copy_bssid(watch_parsed_t *out, const uint8_t *addr2, const uint8_t 
     memcpy(out->bssid, addr2, 6);
 }
 
-static void read_ssid(const uint8_t *mpdu, size_t len, watch_parsed_t *out)
+static int is_wpa1(const uint8_t *ie, uint8_t elen)
+{
+    return elen >= 4 && ie[0] == 0x00 && ie[1] == 0x50 && ie[2] == 0xf2 && ie[3] == 0x01;
+}
+
+static void read_beacon_body(const uint8_t *mpdu, size_t len, watch_parsed_t *out)
 {
     size_t i;
+    int rsn = 0;
+    int wpa = 0;
+    int privacy = 0;
+    int readable = (mpdu[1] & 0x40) == 0;
     if (len < 36) {
+        out->security = WATCH_SEC_UNKNOWN;
         return;
     }
-    /* Protected management frames are not readable here. */
-    if ((mpdu[1] & 0x40) != 0) {
-        return;
-    }
+    privacy = (mpdu[34] & 0x10) != 0;
     i = 36;
     while (i + 2 <= len) {
         uint8_t id = mpdu[i];
         uint8_t elen = mpdu[i + 1];
+        const uint8_t *body = mpdu + i + 2;
         if ((size_t)i + 2u + elen > len) {
-            return;
+            break;
         }
-        if (id == 0) {
-            if (elen <= WATCH_SSID_MAX) {
-                memcpy(out->ssid, mpdu + i + 2, elen);
-                out->ssid[elen] = '\0';
-                out->ssid_len = elen;
-                out->has_ssid = 1;
-            }
-            return;
+        if (id == 0 && readable && elen <= WATCH_SSID_MAX && !out->has_ssid) {
+            memcpy(out->ssid, body, elen);
+            out->ssid[elen] = '\0';
+            out->ssid_len = elen;
+            out->has_ssid = 1;
+        } else if (id == 48) {
+            rsn = 1;
+        } else if (id == 221 && is_wpa1(body, elen)) {
+            wpa = 1;
         }
         i += 2u + elen;
     }
+    out->security = (rsn || wpa || privacy) ? WATCH_SEC_PROTECTED : WATCH_SEC_OPEN;
 }
 
 int watch_frame_parse(const uint8_t *mpdu, size_t len, watch_parsed_t *out)
@@ -102,7 +112,7 @@ int watch_frame_parse(const uint8_t *mpdu, size_t len, watch_parsed_t *out)
     }
     out->kind = kind;
     if (kind == WATCH_FRAME_BEACON || kind == WATCH_FRAME_PROBE_RESP) {
-        read_ssid(mpdu, len, out);
+        read_beacon_body(mpdu, len, out);
     }
     return 1;
 }
