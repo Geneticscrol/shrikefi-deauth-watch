@@ -48,6 +48,15 @@ static void test_ranges_and_types(void)
     CHECK(watch_cfg_parse("{}", &p, err, sizeof(err)) == 0);
     CHECK(watch_cfg_parse("{", &p, err, sizeof(err)) != 0);
     CHECK(watch_cfg_parse("{\"threshold\":4,}", &p, err, sizeof(err)) != 0);
+    CHECK(watch_cfg_parse("{\"beacon_threshold\":17}", &p, err, sizeof(err)) != 0);
+    CHECK(watch_cfg_parse("{\"probe_threshold\":2,\"probe_window_ms\":1000}", &p, err, sizeof(err)) == 0);
+    CHECK(p.has_probe_threshold == 1);
+    CHECK(p.probe_threshold == 2);
+    CHECK(p.probe_window_ms == 1000);
+    CHECK(watch_cfg_parse("{\"deauth_threshold\":6}", &p, err, sizeof(err)) == 0);
+    CHECK(p.has_threshold == 1);
+    CHECK(p.threshold == 6);
+    CHECK(p.has_disassoc_threshold == 0);
     CHECK(watch_cfg_parse("{\"nope\":3,\"hold_ms\":500}", &p, err, sizeof(err)) == 0);
     CHECK(p.has_hold_ms == 1);
     CHECK(p.hold_ms == 500);

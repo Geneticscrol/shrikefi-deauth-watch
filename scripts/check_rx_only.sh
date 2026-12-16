@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")/.."
 if grep -RInE --include='*.c' --include='*.h' \
-    'esp_wifi_80211_tx|esp_wifi_internal_tx|WIFI_MODE_AP' \
+    'esp_wifi_80211_tx|esp_wifi_internal_tx|WIFI_MODE_AP[^A-Z_]|esp_wifi_scan_start|WIFI_MODE_STA[^A-Z_]' \
     main components
 then
     echo "receive-only check failed"

@@ -18,6 +18,7 @@ static int g_fails;
 static watch_limits_t limits(uint16_t thr, uint32_t window, uint32_t cool, uint8_t twin)
 {
     watch_limits_t l;
+    memset(&l, 0, sizeof(l));
     l.flood_threshold = thr;
     l.window_ms = window;
     l.cooldown_ms = cool;
@@ -234,6 +235,73 @@ static void test_bucket_replacement(void)
     watch_detect_destroy(d);
 }
 
+static int observe_probe(watch_detect_t *d, uint32_t now, uint8_t n, const char *ssid, watch_alert_t *alert)
+{
+    uint8_t m[6];
+    mac_at(m, n);
+    return watch_detect_observe(d, now, WATCH_FRAME_PROBE_RESP, 6, m, ssid, (uint8_t)strlen(ssid), -45, alert);
+}
+
+static void test_disassoc_has_its_own_window(void)
+{
+    watch_limits_t l = limits(10, 1000, 5000, 2);
+    watch_detect_t *d;
+    watch_alert_t a;
+    l.disassoc_threshold = 2;
+    l.disassoc_window_ms = 400;
+    d = watch_detect_create(&l);
+    CHECK(observe_flood(d, 0, WATCH_FRAME_DEAUTH, 6, 1, &a) == 0);
+    CHECK(observe_flood(d, 10, WATCH_FRAME_DEAUTH, 6, 1, &a) == 0);
+    CHECK(observe_flood(d, 20, WATCH_FRAME_DISASSOC, 6, 1, &a) == 0);
+    CHECK(observe_flood(d, 30, WATCH_FRAME_DISASSOC, 6, 1, &a) == 1);
+    CHECK(a.type == WATCH_ALERT_DISASSOC_FLOOD);
+    CHECK(a.count == 2);
+    CHECK(observe_flood(d, 500, WATCH_FRAME_DISASSOC, 6, 1, &a) == 0);
+    watch_detect_destroy(d);
+}
+
+static void test_beacon_flood_counts_new_names(void)
+{
+    watch_limits_t l = limits(10, 5000, 1000, 2);
+    watch_detect_t *d;
+    watch_alert_t a;
+    l.beacon_threshold = 3;
+    l.beacon_window_ms = 1000;
+    d = watch_detect_create(&l);
+    CHECK(observe_ap(d, 0, 6, 1, "One", &a) == 0);
+    CHECK(observe_ap(d, 10, 6, 1, "One", &a) == 0);
+    CHECK(observe_ap(d, 20, 6, 2, "Two", &a) == 0);
+    CHECK(observe_ap(d, 30, 6, 3, "Three", &a) == 1);
+    CHECK(a.type == WATCH_ALERT_BEACON_FLOOD);
+    CHECK(a.count == 3);
+    CHECK(observe_ap(d, 40, 6, 4, "Four", &a) == 0);
+    CHECK(observe_ap(d, 2000, 6, 5, "Five", &a) == 0);
+    CHECK(observe_ap(d, 2010, 6, 6, "Six", &a) == 0);
+    CHECK(observe_ap(d, 2020, 6, 7, "Seven", &a) == 1);
+    watch_detect_destroy(d);
+}
+
+static void test_probe_spoof_one_bssid_many_ssids(void)
+{
+    watch_limits_t l = limits(10, 5000, 1000, 2);
+    watch_detect_t *d;
+    watch_alert_t a;
+    l.probe_threshold = 3;
+    l.probe_window_ms = 1000;
+    d = watch_detect_create(&l);
+    CHECK(observe_probe(d, 0, 4, "Alpha", &a) == 0);
+    CHECK(observe_probe(d, 10, 4, "Alpha", &a) == 0);
+    CHECK(observe_probe(d, 20, 4, "", &a) == 0);
+    CHECK(observe_probe(d, 30, 4, "Beta", &a) == 0);
+    CHECK(observe_probe(d, 40, 4, "Gamma", &a) == 1);
+    CHECK(a.type == WATCH_ALERT_PROBE_SPOOF);
+    CHECK(a.count == 3);
+    CHECK(a.bssid[5] == 4);
+    CHECK(observe_probe(d, 50, 4, "Delta", &a) == 0);
+    CHECK(observe_probe(d, 60, 9, "Other", &a) == 0);
+    watch_detect_destroy(d);
+}
+
 static void test_set_limits_restarts_the_count(void)
 {
     watch_limits_t l = limits(10, 5000, 1000, 2);
@@ -266,6 +334,9 @@ int main(void)
     test_ignored_frames();
     test_bucket_replacement();
     test_set_limits_restarts_the_count();
+    test_disassoc_has_its_own_window();
+    test_beacon_flood_counts_new_names();
+    test_probe_spoof_one_bssid_many_ssids();
     printf("detect: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

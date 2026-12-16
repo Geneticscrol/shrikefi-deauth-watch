@@ -1,6 +1,6 @@
 # shrikefi-deauth-watch
 
-This is my Vicharak fellowship project. It is a passive 2.4 GHz Wi-Fi monitor for the Shrike-Fi board. It listens for deauth floods, disassoc floods, and a network name that shows up from more than one access point, then blinks the onboard LED and sends a BLE notification you can read in nRF Connect.
+This is my Vicharak fellowship project, firmware 0.2.0. It is a passive 2.4 GHz Wi-Fi monitor for the Shrike-Fi board. It listens for deauth floods, disassoc floods, a burst of new beacon names, one access point answering probes for several names, and a network name that shows up from more than one access point. It blinks the onboard LED and sends a BLE notification you can read in nRF Connect, or in the web dashboard that sits next to the flasher.
 
 It does not join a network. It does not start an access point. It does not send beacons, probes, deauth, disassoc, or any other frame.
 
@@ -10,7 +10,7 @@ The radio is an ESP32-S3. The firmware is ESP-IDF v5.5.1, the same major version
 
 `main/sniffer.c` puts the Wi-Fi driver in null mode (`WIFI_MODE_NULL`, the same mode the ESP-IDF simple sniffer example uses) and registers a promiscuous receive callback. Null mode does not start a station or an access point, and this project never starts a scan, so it should not send probe requests either.
 
-There is no call to the raw 802.11 transmit function `esp_wifi_80211_tx`, and no access-point mode, anywhere under `main/` or `components/`. `scripts/check_rx_only.sh` fails CI if one of those shows up. The header `main/rx_only.h` is included by the radio code so the rule sits next to the driver calls.
+There is no call to the raw 802.11 transmit function `esp_wifi_80211_tx`, no access-point mode, no station mode, and no scan start, anywhere under `main/` or `components/`. `scripts/check_rx_only.sh` fails CI if one of those shows up. The header `main/rx_only.h` is included by the radio code so the rule sits next to the driver calls.
 
 I have not confirmed silence with a second sniffer. The CI job builds the binary and runs the host tests. It does not watch the air. If you have another adapter, that is a useful thing to check on your own bench, and it is not something this README walks through.
 
@@ -108,14 +108,18 @@ Chip settings for that image: esp32s3, 4 MB flash, DIO, 80 MHz.
 | --- | --- | --- |
 | Channel list | `1,6,11` | Channels to hop. 1 to 13, no duplicates. |
 | Dwell | 250 ms | Time on each channel. |
-| Flood threshold | 10 | Deauth frames, or disassoc frames, inside one window. Counted separately, per BSSID and channel. |
-| Window | 5000 ms | When the window expires the count starts over. |
+| Deauth threshold | 10 | Deauth frames for one BSSID on one channel. |
+| Deauth window | 5000 ms | When the window expires the deauth count starts over. |
+| Disassoc threshold | 10 | Same idea, counted on its own. |
+| Disassoc window | 5000 ms | Separate from the deauth window. |
+| Beacon flood | 8 names or BSSIDs in 10000 ms | New beacon SSIDs, or new beacon BSSIDs, in one window. A room full of your own access points can trip this. Raise it if that happens. |
+| Probe responses | 3 SSIDs in 10000 ms | One BSSID answering probes for this many different names. A normal access point answers for one name. |
 | Cooldown | 15000 ms | Same target stays quiet this long after an alert. |
-| LED fast blink | 3000 ms | Fast blink, then the LED stays on for the cooldown. |
+| LED hold | 3000 ms | The alert pattern runs, then the LED stays on for the cooldown. |
 | Twin BSSIDs | 2 | Same SSID from this many BSSIDs that are not allowlisted. |
 | Allowlist | empty | See below. |
 | BLE name | `ShrikeFi-Watch` | Truncated to 20 characters on the air. |
-| BLE passkey | `123456` | Placeholder. Change it before you use a board. See Pairing. |
+| Fixed BLE passkey | off | Leave this off. Each board makes its own passkey. See Pairing. |
 
 A longer channel list means less time on each channel, so a short burst is easier to miss. If you know your AP is on channel 6, a list of just `6` will see more of it.
 
@@ -127,15 +131,17 @@ MyWifi=aa:bb:cc:dd:ee:ff,11:22:33:44:55:66;Other=02:00:00:00:00:01
 
 Up to 8 SSIDs, 4 MAC addresses each, 180 characters. SSIDs cannot contain `=`, `;`, or a comma. An empty allowlist turns off the rogue-BSSID check. The "same name, several BSSIDs" check still runs. If you have a mesh or a repeater, list every real BSSID or your own network looks like a twin.
 
-You can change the same knobs from the phone after it has paired. Write a JSON object to the config characteristic (details below). A write changes RAM immediately. Add `"save":1` (or `true`) to keep it in NVS across reboot. `{"reset":1}` drops the saved copy and goes back to the menuconfig defaults. `reset` wins if you send other fields in the same object. A write from a phone that has not paired is rejected.
+You can change the same knobs from the phone after it has paired, or from the serial CLI. A write that the board accepts is stored in NVS and is still there after reboot. `{"reset":1}` drops the saved copy and goes back to the menuconfig defaults. `reset` wins if you send other fields in the same object. It does not wipe the passkey or the alert history. A write from a phone that has not paired is rejected.
+
+The old `"save":1` field is still accepted. It does not change anything, because every accepted write is saved. If one object contains both `threshold` and `deauth_threshold`, the later key wins for the deauth counter. `threshold` and `window_ms` still set both the deauth and the disassoc counters, so an older phone write keeps working.
 
 One BLE write is small (240 bytes). Set the allowlist in its own write if you are also changing the channel list.
 
-Changing the threshold, window, cooldown, or twin minimum restarts the flood counters. The allowlist and the channel list do not.
+Changing a threshold, a window, the cooldown, or the twin minimum clears the counters for every detector. The allowlist and the channel list do not.
 
 ## BLE
 
-The board advertises as `ShrikeFi-Watch` (or whatever name you set). One primary service, three characteristics. Anyone in BLE range can connect and read the alerts, and the alerts contain SSIDs and BSSIDs, so do not run it somewhere you would rather keep those names private. Reading or writing the config characteristic needs pairing. Alert and status do not.
+The board advertises as `ShrikeFi-Watch` (or whatever name you set). One primary service, four characteristics. JSON on the wire is schema 2. That is the `"schema":2` field. Anyone in BLE range can connect and read the alerts, and the alerts contain SSIDs and BSSIDs, so do not run it somewhere you would rather keep those names private. Alert and status stay open. Config and alert history need a paired link, because history is the same names again.
 
 | Characteristic | UUID | Access |
 | --- | --- | --- |
@@ -143,20 +149,23 @@ The board advertises as `ShrikeFi-Watch` (or whatever name you set). One primary
 | Alert | `8a1c0002-4e57-4b21-9c30-5f1a2b3c4d5e` | read, notify, no pairing |
 | Status | `8a1c0003-4e57-4b21-9c30-5f1a2b3c4d5e` | read, no pairing |
 | Config | `8a1c0004-4e57-4b21-9c30-5f1a2b3c4d5e` | read and write, encrypted and authenticated |
+| History | `8a1c0005-4e57-4b21-9c30-5f1a2b3c4d5e` | read, encrypted and authenticated |
 
 The service UUID is also in the scan response. The name is in the advertising packet.
 
 Alert notify (and a read of the same characteristic, which returns the last alert, or `{}` if there has not been one):
 
 ```json
-{"type":"deauth_flood","channel":6,"bssid":"aa:bb:cc:dd:ee:ff","ssid":"Lab","count":10,"rssi":-55,"uptime":3}
+{"schema":2,"type":"deauth_flood","channel":6,"bssid":"aa:bb:cc:dd:ee:ff","ssid":"Lab","count":10,"rssi":-55,"uptime":3}
 ```
 
-`type` is one of `deauth_flood`, `disassoc_flood`, `evil_twin`, `rogue_bssid`.
+`type` is one of `deauth_flood`, `disassoc_flood`, `evil_twin`, `rogue_bssid`, `beacon_flood`, `probe_spoof`.
 
 - `deauth_flood` and `disassoc_flood`: `count` is how many frames of that kind were seen for this BSSID on this channel inside the window. `ssid` is filled in when a beacon or probe response for that BSSID was already seen, otherwise it is empty. Deauth frames themselves do not carry an SSID.
 - `evil_twin`: the same SSID from at least `twin_min` BSSIDs that are not on the allowlist. `count` is how many of those BSSIDs are remembered (up to 8). `bssid` is the one that tripped it.
 - `rogue_bssid`: the SSID is on the allowlist and this BSSID is not. `count` is 1.
+- `beacon_flood`: this many new beacon SSIDs, or new beacon BSSIDs, showed up inside the beacon window. `count` is the larger of those two. A hidden SSID still counts as a BSSID.
+- `probe_spoof`: one BSSID sent probe responses for several different SSIDs inside the probe window. `count` is how many names. An empty SSID does not count. This is the pattern where one radio answers as if it were many networks.
 
 `channel` is the channel the frame was received on. `rssi` is that frame. `uptime` is seconds since boot.
 
@@ -165,32 +174,38 @@ A hidden SSID (length zero) is ignored for the twin and rogue checks. Lots of ne
 Status read:
 
 ```json
-{"mode":"monitor","channel":6,"deauth":3,"disassoc":1,"beacons":80,"probes":2,"alerts":4,"dropped":0,"uptime":42,"version":"0.1.0","led":"idle"}
+{"schema":2,"mode":"monitor","channel":6,"deauth":3,"disassoc":1,"beacons":80,"probes":2,"alerts":4,"dropped":0,"uptime":42,"version":"0.2.0","led":"idle","channels":[{"ch":6,"deauth":3,"disassoc":1,"beacons":80,"probes":2,"rssi":-62}]}
 ```
 
-`mode` is always `monitor`. `led` is `idle`, `alert`, or `cooldown`. `dropped` counts management frames that did not fit in the receive queue. `beacons` and `probes` are frames seen, not unique APs.
+`mode` is always `monitor`. `led` is `idle`, `cooldown`, or the alert type name while that pattern is running. `dropped` counts management frames that did not fit in the receive queue. `beacons` and `probes` are frames seen, not unique APs. `channels` lists only channels that have seen traffic. `rssi` there is the last frame on that channel.
 
 Config read, and the shape of a write:
 
 ```json
-{"threshold":10,"window_ms":5000,"dwell_ms":250,"cooldown_ms":15000,"hold_ms":3000,"twin_min":2,"channels":"1,6,11","allow":""}
+{"schema":2,"threshold":10,"deauth_threshold":10,"deauth_window_ms":5000,"window_ms":5000,"disassoc_threshold":10,"disassoc_window_ms":5000,"beacon_threshold":8,"beacon_window_ms":10000,"probe_threshold":3,"probe_window_ms":10000,"dwell_ms":250,"cooldown_ms":15000,"hold_ms":3000,"twin_min":2,"channels":"1,6,11","allow":""}
 ```
 
 A write can send one field. Unknown keys are ignored. A value outside the menuconfig range is rejected and nothing changes. nRF Connect should be set to a text write, not a byte array. Use a write with response when you want to see the error code. A write without response is still rejected, but the phone may not show the ATT error.
 
-Android usually raises the ATT MTU after connect. The alert JSON is about 120 to 180 bytes, so subscribe after the connection settles. If a notify looks cut off, disconnect, connect again, and check the serial log for the `mtu` line. This build asks for 256.
+History read, newest alert first, up to 32:
+
+```json
+{"schema":2,"alerts":[{"schema":2,"type":"deauth_flood","channel":6,"bssid":"aa:bb:cc:dd:ee:ff","ssid":"Lab","count":10,"rssi":-55,"uptime":3}]}
+```
+
+The ring lives in RAM and is also written to NVS, so a reboot still has it. A BLE read is capped. If the phone cannot be given every alert, the object ends with `"truncated":1` and the newest ones are the ones that fit. The serial command `alerts` prints the full ring. `alerts clear` wipes RAM and the stored copy.
+
+Android usually raises the ATT MTU after connect. The alert JSON is about 140 to 200 bytes, so subscribe after the connection settles. If a notify looks cut off, disconnect, connect again, and check the serial log for the `mtu` line. This build asks for 256.
 
 ## Pairing
 
 Alert and status stay open, so you can watch the board without typing anything. The config characteristic is the one that changes detection and holds the allowlist, so both the read and the write need an encrypted, authenticated link.
 
-The board has no screen and no keyboard. It advertises IO capability DisplayOnly and uses LE Secure Connections with man-in-the-middle protection and bonding. Legacy pairing is turned off. When the phone starts pairing, the board injects the passkey from menuconfig and the phone is the keyboard. You type the six digits there.
+The board has no screen and no keyboard. It advertises IO capability DisplayOnly and uses LE Secure Connections with man-in-the-middle protection and bonding. Legacy pairing is turned off. When the phone starts pairing, the board injects its passkey and the phone is the keyboard. You type the six digits there.
 
-The default passkey is `123456`. That number is a placeholder so the project builds. Change it before you rely on a board. `sdkconfig` is gitignored. Do not commit a passkey you actually use.
+A release build does not share a passkey. On first boot the board draws a number with `esp_random`, stores it in NVS under `watch_sec`, and prints it on every later boot (`BLE passkey is ......`). Pairing prints it again (`pairing: type passkey ......`). The board does not print it on a display. `passkey` on the serial CLI prints it. `passkey regen` stores a new one. Phones that already bonded keep working until you run `bonds clear` or hold BOOT at reset.
 
-Change it with `idf.py menuconfig`, under Deauth Watch, BLE pairing passkey. Save, rebuild, and flash. A phone that already bonded keeps the old keys until you clear the bond. The new passkey is asked the next time a phone pairs.
-
-The serial log prints the passkey once when BLE starts (`BLE passkey is ......`) and again when pairing starts (`pairing: type passkey ......`). That log line is how you see the number. The board does not print it on a display.
+There is a menuconfig switch, "Use a fixed BLE passkey (dev builds only)". Leave it off for anything you hand to someone else. When it is on, every board flashed with that `sdkconfig` uses the same number, and the placeholder in that menu is `123456`. `sdkconfig` is gitignored. Do not commit a passkey you actually use, and do not ship a release with the switch on. `passkey regen` refuses while the switch is on.
 
 On the OnePlus 11, in nRF Connect:
 
@@ -215,23 +230,50 @@ GPIO21, active high.
 | State | Pattern |
 | --- | --- |
 | idle | 60 ms on, then off until 2 seconds have passed |
-| alert | 80 ms on, 80 ms off, for the hold time (default 3 s) |
+| deauth_flood | 80 ms on, 80 ms off |
+| disassoc_flood | 80 ms on, 240 ms off |
+| beacon_flood | three short flashes (40 ms on, 40 ms off), then off until 640 ms have passed |
+| probe_spoof | 200 ms on, 200 ms off |
+| evil_twin | 400 ms on, 100 ms off |
+| rogue_bssid | 100 ms on, 100 ms off, 100 ms on, then off until 800 ms have passed |
 | cooldown | solid on for the rest of the cooldown (default 15 s) |
 
-A new alert during cooldown starts the fast blink again.
+The alert pattern runs for the hold time (default 3 s). A new alert during cooldown starts that type's pattern again. The status `led` field uses the same name. I have not filmed these on a board. The timings are what `main/led.c` waits on.
 
 ## Serial log
 
 `idf.py -p PORT monitor`. A normal boot includes:
 
 ```text
-watch: ShrikeFi deauth watch 0.1.0
+watch: ShrikeFi deauth watch 0.2.0
+watch: BLE passkey is 042817
 watch: receive only: promiscuous sniff, the radio does not transmit
 watch: service 8a1c0001-4e57-4b21-9c30-5f1a2b3c4d5e
 watch: alert 8a1c0002-4e57-4b21-9c30-5f1a2b3c4d5e
 watch: status 8a1c0003-4e57-4b21-9c30-5f1a2b3c4d5e
 watch: config 8a1c0004-4e57-4b21-9c30-5f1a2b3c4d5e
+watch: history 8a1c0005-4e57-4b21-9c30-5f1a2b3c4d5e
+cli: serial CLI ready, type help
 ```
+
+The passkey in that example is not a real one. Yours will be different, and you should cover it in a photo.
+
+## Serial CLI
+
+The same USB Serial/JTAG port also has a prompt, `watch> `. The 10 second status line still prints, so it will land in the middle of what you are typing. Press enter and the line you typed is still taken. Commands:
+
+| Command | What it does |
+| --- | --- |
+| `help` | Lists the commands. |
+| `status` | Prints the status JSON. |
+| `config get` | Prints the config JSON. |
+| `config set key=value` | Changes one field and saves it. Example: `config set dwell_ms=300`. |
+| `alerts` | Prints the last 32 alerts, newest first. |
+| `alerts clear` | Wipes that ring, including the copy in NVS. |
+| `passkey` | Prints the six digits. |
+| `passkey regen` | Stores a new random passkey. Refuses if the dev fixed-passkey switch is on. |
+| `bonds clear` | Forgets paired phones. The phone has to pair again. |
+| `reboot` | Restarts the board. |
 
 Every 10 seconds:
 
@@ -276,7 +318,7 @@ The release job is part of the workflow file. It runs after that file is on `mai
 3. Allow the Bluetooth permission. If Android also asks for location, allow it for the test. On some versions the scan stays empty without it.
 4. Open Scanner and look for `ShrikeFi-Watch`. Connect.
 5. Open the service `8a1c0001-4e57-4b21-9c30-5f1a2b3c4d5e`.
-6. On Status (`...0003`), tap the read button. You should get the status JSON, with `mode` equal to `monitor` and `version` equal to `0.1.0`.
+6. On Status (`...0003`), tap the read button. You should get the status JSON, with `schema` equal to `2`, `mode` equal to `monitor`, and `version` equal to `0.2.0`.
 7. On Alert (`...0002`), tap the notify subscribe button (the one with several arrows). Leave it on.
 8. Use a second phone, or another access point you own, as the extra AP. The OnePlus is busy running nRF Connect, so it is a poor choice for the hotspot in the same test.
 
@@ -286,7 +328,9 @@ Rogue BSSID: put your router's real BSSID in the allowlist (it is on the sticker
 
 If both of your own access points share a name on purpose (a mesh, a repeater), list every BSSID. Otherwise the board will keep alerting, which is what it is supposed to do when it cannot tell them apart.
 
-A busy room can also trip the flood counter. Raise the threshold if idle alerts show up and you were not running a test.
+A busy room can also trip the flood counter, and a room with many of your own access points can trip `beacon_flood`. Raise that threshold if idle alerts show up and you were not running a test.
+
+The web page that shows the same JSON in a browser is `dashboard.html` in [shrikefi-webflasher](https://github.com/Geneticscrol/shrikefi-webflasher). It uses Web Bluetooth. I have not connected it to a phone or a board from this repo. The page's own tests only check that it parses the schema 2 JSON.
 
 ## Test only on your own network
 
@@ -302,4 +346,4 @@ Shot list for the submission video and photos: [docs/demo-checklist.md](docs/dem
 
 ## What is not proven on a board yet
 
-CI compiles this for ESP32-S3 and runs the host tests. I have not flashed a Shrike-Fi from this repo in CI, and there is no on-air capture checked in. The first flash, the LED, the BLE notify on the OnePlus 11, and a real beacon from your own AP are still bench tests. So are the pairing prompt in nRF Connect, a config write rejected before pairing, and a bond that is still there after a reboot. Expect to fix a pin or a log line if the hardware disagrees with Cloakshrike's notes. The detection counts themselves are what `test/host/run.sh` covers.
+CI compiles this for ESP32-S3 and runs the host tests. I have not flashed a Shrike-Fi from this repo in CI, and there is no on-air capture checked in. Still a bench test: the first flash, each LED pattern, the BLE notify on the OnePlus 11, a real beacon from your own AP, the pairing prompt, a config write rejected before pairing, a bond that is still there after a reboot, the random passkey printed at boot, `passkey regen`, `bonds clear`, the serial CLI, config that is still there after reboot without sending `"save":1`, the history characteristic, and the web dashboard. Expect to fix a pin or a log line if the hardware disagrees with Cloakshrike's notes. The detection counts themselves are what `test/host/run.sh` covers.

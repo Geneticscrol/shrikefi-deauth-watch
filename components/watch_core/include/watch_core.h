@@ -5,7 +5,9 @@
 
 /* Portable detection core. No ESP-IDF types, so the host tests can compile it. */
 
-#define WATCH_FW_VERSION "0.1.0"
+#define WATCH_FW_VERSION "0.2.0"
+#define WATCH_JSON_SCHEMA 2
+#define WATCH_HISTORY_MAX 32
 
 #define WATCH_SSID_MAX 32
 #define WATCH_CHANNELS_MAX 13
@@ -27,23 +29,33 @@
 #define WATCH_HOLD_MAX_MS 30000
 #define WATCH_TWIN_MIN_BSSIDS 2
 #define WATCH_TWIN_MAX_BSSIDS 8
+#define WATCH_BEACON_THRESHOLD_MAX 16
+#define WATCH_PROBE_THRESHOLD_MAX 8
 
 /* GATT UUIDs, 128-bit, standard string form.
  * Service  8a1c0001-4e57-4b21-9c30-5f1a2b3c4d5e
  * Alert    8a1c0002-4e57-4b21-9c30-5f1a2b3c4d5e  (read, notify)
  * Status   8a1c0003-4e57-4b21-9c30-5f1a2b3c4d5e  (read)
- * Config   8a1c0004-4e57-4b21-9c30-5f1a2b3c4d5e  (read, write)
+ * Config   8a1c0004-4e57-4b21-9c30-5f1a2b3c4d5e  (read, write, encrypted)
+ * History  8a1c0005-4e57-4b21-9c30-5f1a2b3c4d5e  (read, encrypted)
  */
 #define WATCH_UUID_SERVICE "8a1c0001-4e57-4b21-9c30-5f1a2b3c4d5e"
 #define WATCH_UUID_ALERT "8a1c0002-4e57-4b21-9c30-5f1a2b3c4d5e"
 #define WATCH_UUID_STATUS "8a1c0003-4e57-4b21-9c30-5f1a2b3c4d5e"
 #define WATCH_UUID_CONFIG "8a1c0004-4e57-4b21-9c30-5f1a2b3c4d5e"
+#define WATCH_UUID_HISTORY "8a1c0005-4e57-4b21-9c30-5f1a2b3c4d5e"
 
 typedef struct {
     uint16_t flood_threshold;
     uint32_t window_ms;
     uint32_t cooldown_ms;
     uint8_t twin_min_bssids;
+    uint16_t disassoc_threshold;
+    uint32_t disassoc_window_ms;
+    uint16_t beacon_threshold;
+    uint32_t beacon_window_ms;
+    uint16_t probe_threshold;
+    uint32_t probe_window_ms;
 } watch_limits_t;
 
 typedef enum {
@@ -52,6 +64,8 @@ typedef enum {
     WATCH_ALERT_DISASSOC_FLOOD = 2,
     WATCH_ALERT_EVIL_TWIN = 3,
     WATCH_ALERT_ROGUE_BSSID = 4,
+    WATCH_ALERT_BEACON_FLOOD = 5,
+    WATCH_ALERT_PROBE_SPOOF = 6,
 } watch_alert_type_t;
 
 typedef enum {
@@ -107,8 +121,20 @@ int watch_channels_parse(const char *spec, uint8_t *out, size_t cap, size_t *n_o
 typedef struct {
     int has_threshold;
     uint16_t threshold;
+    int has_disassoc_threshold;
+    uint16_t disassoc_threshold;
+    int has_beacon_threshold;
+    uint16_t beacon_threshold;
+    int has_probe_threshold;
+    uint16_t probe_threshold;
     int has_window_ms;
     uint32_t window_ms;
+    int has_disassoc_window_ms;
+    uint32_t disassoc_window_ms;
+    int has_beacon_window_ms;
+    uint32_t beacon_window_ms;
+    int has_probe_window_ms;
+    uint32_t probe_window_ms;
     int has_dwell_ms;
     uint32_t dwell_ms;
     int has_cooldown_ms;
@@ -139,11 +165,22 @@ typedef struct {
     uint32_t disassoc;
     uint32_t beacons;
     uint32_t probes;
+    int8_t rssi;
+} watch_chan_t;
+
+typedef struct {
+    uint8_t channel;
+    uint32_t deauth;
+    uint32_t disassoc;
+    uint32_t beacons;
+    uint32_t probes;
     uint32_t alerts;
     uint32_t dropped;
     uint32_t uptime_s;
     const char *version;
     const char *led;
+    const watch_chan_t *chans;
+    size_t n_chans;
 } watch_status_t;
 
 int watch_status_format(const watch_status_t *status, char *dst, size_t dst_len);
@@ -151,6 +188,12 @@ int watch_status_format(const watch_status_t *status, char *dst, size_t dst_len)
 typedef struct {
     uint16_t threshold;
     uint32_t window_ms;
+    uint16_t disassoc_threshold;
+    uint32_t disassoc_window_ms;
+    uint16_t beacon_threshold;
+    uint32_t beacon_window_ms;
+    uint16_t probe_threshold;
+    uint32_t probe_window_ms;
     uint32_t dwell_ms;
     uint32_t cooldown_ms;
     uint32_t hold_ms;
@@ -158,6 +201,25 @@ typedef struct {
     const char *channels;
     const char *allow;
 } watch_config_view_t;
+
+typedef struct {
+    watch_alert_t alert;
+    uint32_t uptime_s;
+} watch_hist_item_t;
+
+typedef struct {
+    watch_hist_item_t items[WATCH_HISTORY_MAX];
+    uint8_t next;
+    uint8_t count;
+} watch_history_t;
+
+void watch_history_clear(watch_history_t *hist);
+void watch_history_push(watch_history_t *hist, const watch_alert_t *alert, uint32_t uptime_s);
+/* Newest first. Sets *truncated when the buffer could not hold every alert. */
+int watch_history_format(const watch_history_t *hist, char *dst, size_t dst_len, int *truncated);
+/* Oldest first, 48 bytes each, after a one-byte count. Returns bytes written. */
+size_t watch_history_export(const watch_history_t *hist, uint8_t *dst, size_t dst_len);
+int watch_history_import(watch_history_t *hist, const uint8_t *src, size_t len);
 
 int watch_config_format(const watch_config_view_t *cfg, char *dst, size_t dst_len);
 

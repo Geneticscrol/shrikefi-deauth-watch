@@ -155,22 +155,73 @@ int watch_channels_parse(const char *spec, uint8_t *out, size_t cap, size_t *n_o
 
 static int apply_number(watch_cfg_patch_t *out, const char *key, unsigned long v, char *err, size_t err_len)
 {
-    if (strcmp(key, "threshold") == 0) {
+    if (strcmp(key, "threshold") == 0 || strcmp(key, "deauth_threshold") == 0) {
         if (!in_range(v, WATCH_THRESHOLD_MIN, WATCH_THRESHOLD_MAX)) {
             set_err(err, err_len, "threshold out of range");
             return -1;
         }
         out->has_threshold = 1;
         out->threshold = (uint16_t)v;
+        if (strcmp(key, "threshold") == 0) {
+            out->has_disassoc_threshold = 1;
+            out->disassoc_threshold = (uint16_t)v;
+        }
         return 0;
     }
-    if (strcmp(key, "window_ms") == 0) {
+    if (strcmp(key, "disassoc_threshold") == 0 || strcmp(key, "beacon_threshold") == 0 ||
+        strcmp(key, "probe_threshold") == 0) {
+        unsigned long max = WATCH_THRESHOLD_MAX;
+        if (strcmp(key, "beacon_threshold") == 0) {
+            max = WATCH_BEACON_THRESHOLD_MAX;
+        }
+        if (strcmp(key, "probe_threshold") == 0) {
+            max = WATCH_PROBE_THRESHOLD_MAX;
+        }
+        if (!in_range(v, WATCH_THRESHOLD_MIN, max)) {
+            set_err(err, err_len, "threshold out of range");
+            return -1;
+        }
+        if (strcmp(key, "disassoc_threshold") == 0) {
+            out->has_disassoc_threshold = 1;
+            out->disassoc_threshold = (uint16_t)v;
+        } else if (strcmp(key, "beacon_threshold") == 0) {
+            out->has_beacon_threshold = 1;
+            out->beacon_threshold = (uint16_t)v;
+        } else {
+            out->has_probe_threshold = 1;
+            out->probe_threshold = (uint16_t)v;
+        }
+        return 0;
+    }
+    if (strcmp(key, "window_ms") == 0 || strcmp(key, "deauth_window_ms") == 0) {
         if (!in_range(v, WATCH_WINDOW_MIN_MS, WATCH_WINDOW_MAX_MS)) {
             set_err(err, err_len, "window_ms out of range");
             return -1;
         }
         out->has_window_ms = 1;
         out->window_ms = (uint32_t)v;
+        if (strcmp(key, "window_ms") == 0) {
+            out->has_disassoc_window_ms = 1;
+            out->disassoc_window_ms = (uint32_t)v;
+        }
+        return 0;
+    }
+    if (strcmp(key, "disassoc_window_ms") == 0 || strcmp(key, "beacon_window_ms") == 0 ||
+        strcmp(key, "probe_window_ms") == 0) {
+        if (!in_range(v, WATCH_WINDOW_MIN_MS, WATCH_WINDOW_MAX_MS)) {
+            set_err(err, err_len, "window_ms out of range");
+            return -1;
+        }
+        if (strcmp(key, "disassoc_window_ms") == 0) {
+            out->has_disassoc_window_ms = 1;
+            out->disassoc_window_ms = (uint32_t)v;
+        } else if (strcmp(key, "beacon_window_ms") == 0) {
+            out->has_beacon_window_ms = 1;
+            out->beacon_window_ms = (uint32_t)v;
+        } else {
+            out->has_probe_window_ms = 1;
+            out->probe_window_ms = (uint32_t)v;
+        }
         return 0;
     }
     if (strcmp(key, "dwell_ms") == 0) {
@@ -254,9 +305,13 @@ static int apply_string(watch_cfg_patch_t *out, const char *key, const char *val
         memcpy(out->allow, val, allow_len + 1);
         return 0;
     }
-    if (strcmp(key, "threshold") == 0 || strcmp(key, "window_ms") == 0 || strcmp(key, "dwell_ms") == 0 ||
-        strcmp(key, "cooldown_ms") == 0 || strcmp(key, "hold_ms") == 0 || strcmp(key, "twin_min") == 0 ||
-        strcmp(key, "save") == 0 || strcmp(key, "reset") == 0) {
+    if (strcmp(key, "threshold") == 0 || strcmp(key, "deauth_threshold") == 0 ||
+        strcmp(key, "disassoc_threshold") == 0 || strcmp(key, "beacon_threshold") == 0 ||
+        strcmp(key, "probe_threshold") == 0 || strcmp(key, "window_ms") == 0 ||
+        strcmp(key, "deauth_window_ms") == 0 || strcmp(key, "disassoc_window_ms") == 0 ||
+        strcmp(key, "beacon_window_ms") == 0 || strcmp(key, "probe_window_ms") == 0 ||
+        strcmp(key, "dwell_ms") == 0 || strcmp(key, "cooldown_ms") == 0 || strcmp(key, "hold_ms") == 0 ||
+        strcmp(key, "twin_min") == 0 || strcmp(key, "save") == 0 || strcmp(key, "reset") == 0) {
         set_err(err, err_len, "wrong type for key");
         return -1;
     }
@@ -273,9 +328,13 @@ static int apply_bool(watch_cfg_patch_t *out, const char *key, int v, char *err,
         out->reset = v;
         return 0;
     }
-    if (strcmp(key, "threshold") == 0 || strcmp(key, "window_ms") == 0 || strcmp(key, "dwell_ms") == 0 ||
-        strcmp(key, "cooldown_ms") == 0 || strcmp(key, "hold_ms") == 0 || strcmp(key, "twin_min") == 0 ||
-        strcmp(key, "channels") == 0 || strcmp(key, "allow") == 0) {
+    if (strcmp(key, "threshold") == 0 || strcmp(key, "deauth_threshold") == 0 ||
+        strcmp(key, "disassoc_threshold") == 0 || strcmp(key, "beacon_threshold") == 0 ||
+        strcmp(key, "probe_threshold") == 0 || strcmp(key, "window_ms") == 0 ||
+        strcmp(key, "deauth_window_ms") == 0 || strcmp(key, "disassoc_window_ms") == 0 ||
+        strcmp(key, "beacon_window_ms") == 0 || strcmp(key, "probe_window_ms") == 0 ||
+        strcmp(key, "dwell_ms") == 0 || strcmp(key, "cooldown_ms") == 0 || strcmp(key, "hold_ms") == 0 ||
+        strcmp(key, "twin_min") == 0 || strcmp(key, "channels") == 0 || strcmp(key, "allow") == 0) {
         set_err(err, err_len, "wrong type for key");
         return -1;
     }

@@ -16,21 +16,59 @@ config DEAUTH_WATCH_DWELL_MS
         How long the radio stays on one channel before hopping.
 
 config DEAUTH_WATCH_FLOOD_THRESHOLD
-    int "Deauth or disassoc frames before an alert"
+    int "Deauth frames before an alert"
     default 10
     range 2 500
     help
-        Counted separately for deauth and disassoc, per BSSID and channel,
-        inside the window below. A normal disconnect is a few frames.
-        Raise this if a busy room alerts when nothing is wrong.
+        Deauth frames for one BSSID on one channel, inside the deauth window.
+        A normal disconnect is a few frames. Raise this if a busy room
+        alerts when nothing is wrong.
 
 config DEAUTH_WATCH_WINDOW_MS
-    int "Flood window (ms)"
+    int "Deauth window (ms)"
     default 5000
     range 200 60000
     help
-        Frames older than this no longer count toward the threshold.
-        The window restarts when it expires.
+        Deauth frames older than this no longer count. The window restarts
+        when it expires.
+
+config DEAUTH_WATCH_DISASSOC_THRESHOLD
+    int "Disassoc frames before an alert"
+    default 10
+    range 2 500
+
+config DEAUTH_WATCH_DISASSOC_WINDOW_MS
+    int "Disassoc window (ms)"
+    default 5000
+    range 200 60000
+
+config DEAUTH_WATCH_BEACON_THRESHOLD
+    int "New SSIDs or BSSIDs before a beacon flood alert"
+    default 8
+    range 2 16
+    help
+        Distinct beacon SSIDs, or distinct beacon BSSIDs, inside the beacon
+        window. A room with many of your own access points can trip this.
+        Raise it if that happens.
+
+config DEAUTH_WATCH_BEACON_WINDOW_MS
+    int "Beacon flood window (ms)"
+    default 10000
+    range 200 60000
+
+config DEAUTH_WATCH_PROBE_THRESHOLD
+    int "SSIDs from one BSSID before a probe-response alert"
+    default 3
+    range 2 8
+    help
+        Probe responses from one BSSID that advertise this many different
+        SSIDs inside the probe window. A normal access point answers for
+        one name.
+
+config DEAUTH_WATCH_PROBE_WINDOW_MS
+    int "Probe-response window (ms)"
+    default 10000
+    range 200 60000
 
 config DEAUTH_WATCH_COOLDOWN_MS
     int "Per-target alert cooldown (ms)"
@@ -78,17 +116,22 @@ config DEAUTH_WATCH_BLE_NAME
         Name shown in nRF Connect. Kept to 20 characters in the firmware
         so it fits in the advertising packet.
 
+config DEAUTH_WATCH_DEV_FIXED_PASSKEY
+    bool "Use a fixed BLE passkey (dev builds only)"
+    default n
+    help
+        Leave this off for a release. Each board then makes its own
+        passkey on first boot and stores it. Turning this on makes every
+        board you flash with this sdkconfig share one passkey.
+
 config DEAUTH_WATCH_BLE_PASSKEY
-    int "BLE pairing passkey"
+    int "Fixed BLE passkey"
+    depends on DEAUTH_WATCH_DEV_FIXED_PASSKEY
     range 0 999999
     default 123456
     help
-        Six digits the phone must type to write the config characteristic.
-        The board has no screen. It tells the phone it can display a
-        passkey, and it injects this number. The serial log prints it
-        so you can type it.
-        123456 is only a placeholder so the project builds. Change it
-        before you use a board. sdkconfig is gitignored. Do not commit
-        a passkey you actually rely on.
+        Used only when the fixed-passkey option above is on.
+        123456 is a placeholder for the bench. Do not ship a release
+        with this option enabled.
 
 endmenu

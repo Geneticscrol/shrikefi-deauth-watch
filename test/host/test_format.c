@@ -20,7 +20,7 @@ static void test_alert_json(void)
     watch_alert_t a;
     char buf[256];
     const char *expect =
-        "{\"type\":\"deauth_flood\",\"channel\":6,\"bssid\":\"aa:bb:cc:dd:ee:ff\","
+        "{\"schema\":2,\"type\":\"deauth_flood\",\"channel\":6,\"bssid\":\"aa:bb:cc:dd:ee:ff\","
         "\"ssid\":\"Lab\",\"count\":10,\"rssi\":-55,\"uptime\":3}";
     memset(&a, 0, sizeof(a));
     a.type = WATCH_ALERT_DEAUTH_FLOOD;
@@ -69,7 +69,7 @@ static void test_status_and_config_json(void)
 {
     watch_status_t st;
     watch_config_view_t cfg;
-    char buf[400];
+    char buf[800];
     memset(&st, 0, sizeof(st));
     st.channel = 6;
     st.deauth = 3;
@@ -79,14 +79,15 @@ static void test_status_and_config_json(void)
     st.alerts = 4;
     st.dropped = 0;
     st.uptime_s = 42;
-    st.version = "0.1.0";
+    st.version = "0.2.0";
     st.led = "idle";
     CHECK(watch_status_format(&st, buf, sizeof(buf)) > 0);
     CHECK(strcmp(buf,
-                 "{\"mode\":\"monitor\",\"channel\":6,\"deauth\":3,\"disassoc\":1,"
+                 "{\"schema\":2,\"mode\":\"monitor\",\"channel\":6,\"deauth\":3,\"disassoc\":1,"
                  "\"beacons\":80,\"probes\":2,\"alerts\":4,\"dropped\":0,\"uptime\":42,"
-                 "\"version\":\"0.1.0\",\"led\":\"idle\"}") == 0);
+                 "\"version\":\"0.2.0\",\"led\":\"idle\",\"channels\":[]}") == 0);
 
+    memset(&cfg, 0, sizeof(cfg));
     cfg.threshold = 10;
     cfg.window_ms = 5000;
     cfg.dwell_ms = 250;
@@ -102,12 +103,53 @@ static void test_status_and_config_json(void)
     cfg.allow = "a\"b";
     CHECK(watch_config_format(&cfg, buf, sizeof(buf)) > 0);
     CHECK(strstr(buf, "\"allow\":\"a\\\"b\"") != NULL);
+    CHECK(strstr(buf, "\"schema\":2") != NULL);
+    CHECK(strstr(buf, "\"beacon_threshold\":") != NULL);
+}
+
+static void test_history_ring(void)
+{
+    watch_history_t hist;
+    watch_alert_t a;
+    uint8_t blob[1 + 32 * 48];
+    char json[8192];
+    int truncated = 0;
+    int i;
+    size_t n;
+    watch_history_clear(&hist);
+    memset(&a, 0, sizeof(a));
+    a.type = WATCH_ALERT_DEAUTH_FLOOD;
+    a.channel = 1;
+    a.bssid[5] = 1;
+    memcpy(a.ssid, "Lab", 3);
+    a.ssid_len = 3;
+    for (i = 0; i < 34; i++) {
+        a.count = (uint16_t)i;
+        a.rssi = (int8_t)(-30 - (i % 20));
+        watch_history_push(&hist, &a, (uint32_t)i);
+    }
+    CHECK(hist.count == 32);
+    n = watch_history_export(&hist, blob, sizeof(blob));
+    CHECK(n == 1 + 32 * 48);
+    CHECK(blob[0] == 32);
+    watch_history_clear(&hist);
+    CHECK(watch_history_import(&hist, blob, n) == 0);
+    CHECK(hist.count == 32);
+    CHECK(watch_history_format(&hist, json, sizeof(json), &truncated) > 0);
+    CHECK(truncated == 0);
+    CHECK(strstr(json, "\"schema\":2") != NULL);
+    CHECK(strstr(json, "\"alerts\":[{\"schema\":2") == json + (sizeof("{\"schema\":2,\"alerts\":[") - 1) ||
+          strstr(json, "\"count\":33") < strstr(json, "\"count\":32"));
+    CHECK(strstr(json, "\"count\":33") != NULL);
+    CHECK(watch_history_format(&hist, json, 700, &truncated) > 0);
+    CHECK(truncated == 1);
 }
 
 int main(void)
 {
     test_alert_json();
     test_status_and_config_json();
+    test_history_ring();
     printf("format: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

@@ -6,6 +6,9 @@
 
 #define FLOOD_BUCKETS 24
 #define SSID_TRACKS 16
+#define BEACON_SEEN 16
+#define PROBE_BUCKETS 8
+#define PROBE_SSIDS 8
 
 typedef struct {
     uint8_t bssid[6];
@@ -40,12 +43,44 @@ typedef struct {
     uint8_t n_bssids;
 } allow_entry_t;
 
+typedef struct {
+    uint8_t used;
+    uint8_t channel;
+    uint8_t bssid[6];
+    uint32_t ms;
+} beacon_bssid_t;
+
+typedef struct {
+    uint8_t used;
+    uint8_t channel;
+    uint8_t bssid[6];
+    uint8_t ssid_len;
+    char ssid[WATCH_SSID_MAX + 1];
+    uint32_t ms;
+} beacon_ssid_t;
+
+typedef struct {
+    uint8_t used;
+    uint8_t bssid[6];
+    uint8_t n;
+    uint8_t ssid_len[PROBE_SSIDS];
+    char ssid[PROBE_SSIDS][WATCH_SSID_MAX + 1];
+    uint32_t window_ms;
+    int open;
+    uint32_t until;
+    uint32_t last_ms;
+} probe_bucket_t;
+
 struct watch_detect {
     watch_limits_t limits;
     flood_bucket_t floods[FLOOD_BUCKETS];
     ssid_track_t tracks[SSID_TRACKS];
     allow_entry_t allow[WATCH_ALLOW_MAX];
     uint8_t n_allow;
+    beacon_bssid_t beacon_bssids[BEACON_SEEN];
+    beacon_ssid_t beacon_ssids[BEACON_SEEN];
+    uint32_t beacon_until;
+    probe_bucket_t probes[PROBE_BUCKETS];
 };
 
 static void set_err(char *err, size_t err_len, const char *msg)
@@ -83,6 +118,30 @@ static void clamp_limits(watch_limits_t *limits)
     if (limits->window_ms < 1) {
         limits->window_ms = 1;
     }
+    if (limits->disassoc_threshold == 0) {
+        limits->disassoc_threshold = limits->flood_threshold;
+    }
+    if (limits->disassoc_window_ms == 0) {
+        limits->disassoc_window_ms = limits->window_ms;
+    }
+    if (limits->beacon_threshold < WATCH_THRESHOLD_MIN) {
+        limits->beacon_threshold = 8;
+    }
+    if (limits->beacon_threshold > WATCH_BEACON_THRESHOLD_MAX) {
+        limits->beacon_threshold = WATCH_BEACON_THRESHOLD_MAX;
+    }
+    if (limits->beacon_window_ms < WATCH_WINDOW_MIN_MS) {
+        limits->beacon_window_ms = 10000;
+    }
+    if (limits->probe_threshold < WATCH_THRESHOLD_MIN) {
+        limits->probe_threshold = 3;
+    }
+    if (limits->probe_threshold > WATCH_PROBE_THRESHOLD_MAX) {
+        limits->probe_threshold = WATCH_PROBE_THRESHOLD_MAX;
+    }
+    if (limits->probe_window_ms < WATCH_WINDOW_MIN_MS) {
+        limits->probe_window_ms = 10000;
+    }
     if (limits->twin_min_bssids < WATCH_TWIN_MIN_BSSIDS) {
         limits->twin_min_bssids = WATCH_TWIN_MIN_BSSIDS;
     }
@@ -104,6 +163,12 @@ watch_detect_t *watch_detect_create(const watch_limits_t *limits)
         det->limits.window_ms = 5000;
         det->limits.cooldown_ms = 15000;
         det->limits.twin_min_bssids = 2;
+        det->limits.disassoc_threshold = 10;
+        det->limits.disassoc_window_ms = 5000;
+        det->limits.beacon_threshold = 8;
+        det->limits.beacon_window_ms = 10000;
+        det->limits.probe_threshold = 3;
+        det->limits.probe_window_ms = 10000;
     }
     clamp_limits(&det->limits);
     return det;
@@ -122,6 +187,10 @@ void watch_detect_set_limits(watch_detect_t *det, const watch_limits_t *limits)
     det->limits = *limits;
     clamp_limits(&det->limits);
     memset(det->floods, 0, sizeof(det->floods));
+    memset(det->beacon_bssids, 0, sizeof(det->beacon_bssids));
+    memset(det->beacon_ssids, 0, sizeof(det->beacon_ssids));
+    det->beacon_until = 0;
+    memset(det->probes, 0, sizeof(det->probes));
 }
 
 static int hex_nibble(char c)
@@ -412,10 +481,13 @@ static int note_flood(watch_detect_t *det, flood_bucket_t *b, uint32_t now, int 
     uint32_t *window = is_deauth ? &b->deauth_window : &b->disassoc_window;
     uint32_t *until = is_deauth ? &b->deauth_until : &b->disassoc_until;
 
+    uint16_t threshold = is_deauth ? det->limits.flood_threshold : det->limits.disassoc_threshold;
+    uint32_t window_ms = is_deauth ? det->limits.window_ms : det->limits.disassoc_window_ms;
+
     if (cooling(now, *until)) {
         return 0;
     }
-    if (!*open || (uint32_t)(now - *window) >= det->limits.window_ms) {
+    if (!*open || (uint32_t)(now - *window) >= window_ms) {
         *open = 1;
         *window = now;
         *count = 0;
@@ -423,7 +495,7 @@ static int note_flood(watch_detect_t *det, flood_bucket_t *b, uint32_t now, int 
     if (*count < 0xffff) {
         (*count)++;
     }
-    if (*count < det->limits.flood_threshold) {
+    if (*count < threshold) {
         return 0;
     }
     memset(alert, 0, sizeof(*alert));
@@ -548,11 +620,218 @@ static int note_ap(watch_detect_t *det, uint32_t now, uint8_t channel, const uin
     return 0;
 }
 
+static int ssid_eq(const char *a, uint8_t a_len, const char *b, uint8_t b_len)
+{
+    return a_len == b_len && (a_len == 0 || memcmp(a, b, a_len) == 0);
+}
+
+static void fill_alert(watch_alert_t *alert, watch_alert_type_t type, uint8_t channel,
+                       const uint8_t bssid[6], const char *ssid, uint8_t ssid_len,
+                       uint16_t count, int8_t rssi)
+{
+    memset(alert, 0, sizeof(*alert));
+    alert->type = type;
+    alert->channel = channel;
+    memcpy(alert->bssid, bssid, 6);
+    if (ssid != NULL && ssid_len > 0) {
+        if (ssid_len > WATCH_SSID_MAX) {
+            ssid_len = WATCH_SSID_MAX;
+        }
+        alert->ssid_len = ssid_len;
+        memcpy(alert->ssid, ssid, ssid_len);
+        alert->ssid[ssid_len] = '\0';
+    }
+    alert->count = count;
+    alert->rssi = rssi;
+}
+
+static int note_beacon_flood(watch_detect_t *det, uint32_t now, uint8_t channel, const uint8_t bssid[6],
+                             const char *ssid, uint8_t ssid_len, int8_t rssi, watch_alert_t *alert)
+{
+    uint32_t win = det->limits.beacon_window_ms;
+    int i;
+    int nb = 0;
+    int ns = 0;
+    int have_b = 0;
+    int have_s = 0;
+
+    if (cooling(now, det->beacon_until)) {
+        return 0;
+    }
+    for (i = 0; i < BEACON_SEEN; i++) {
+        beacon_bssid_t *b = &det->beacon_bssids[i];
+        if (b->used && (uint32_t)(now - b->ms) >= win) {
+            b->used = 0;
+        }
+    }
+    for (i = 0; i < BEACON_SEEN; i++) {
+        beacon_ssid_t *s = &det->beacon_ssids[i];
+        if (s->used && (uint32_t)(now - s->ms) >= win) {
+            s->used = 0;
+        }
+    }
+    for (i = 0; i < BEACON_SEEN; i++) {
+        beacon_bssid_t *b = &det->beacon_bssids[i];
+        if (b->used && mac_eq(b->bssid, bssid)) {
+            b->ms = now;
+            b->channel = channel;
+            have_b = 1;
+            break;
+        }
+    }
+    if (!have_b) {
+        int slot = -1;
+        uint32_t oldest = 0xffffffffu;
+        int oldest_i = 0;
+        for (i = 0; i < BEACON_SEEN; i++) {
+            if (!det->beacon_bssids[i].used) {
+                slot = i;
+                break;
+            }
+            if (det->beacon_bssids[i].ms < oldest) {
+                oldest = det->beacon_bssids[i].ms;
+                oldest_i = i;
+            }
+        }
+        if (slot < 0) {
+            slot = oldest_i;
+        }
+        memset(&det->beacon_bssids[slot], 0, sizeof(det->beacon_bssids[slot]));
+        det->beacon_bssids[slot].used = 1;
+        det->beacon_bssids[slot].channel = channel;
+        memcpy(det->beacon_bssids[slot].bssid, bssid, 6);
+        det->beacon_bssids[slot].ms = now;
+    }
+    if (ssid_len > 0 && ssid != NULL) {
+        for (i = 0; i < BEACON_SEEN; i++) {
+            beacon_ssid_t *s = &det->beacon_ssids[i];
+            if (s->used && ssid_eq(s->ssid, s->ssid_len, ssid, ssid_len)) {
+                s->ms = now;
+                s->channel = channel;
+                memcpy(s->bssid, bssid, 6);
+                have_s = 1;
+                break;
+            }
+        }
+        if (!have_s) {
+            int slot = -1;
+            uint32_t oldest = 0xffffffffu;
+            int oldest_i = 0;
+            for (i = 0; i < BEACON_SEEN; i++) {
+                if (!det->beacon_ssids[i].used) {
+                    slot = i;
+                    break;
+                }
+                if (det->beacon_ssids[i].ms < oldest) {
+                    oldest = det->beacon_ssids[i].ms;
+                    oldest_i = i;
+                }
+            }
+            if (slot < 0) {
+                slot = oldest_i;
+            }
+            memset(&det->beacon_ssids[slot], 0, sizeof(det->beacon_ssids[slot]));
+            det->beacon_ssids[slot].used = 1;
+            det->beacon_ssids[slot].channel = channel;
+            memcpy(det->beacon_ssids[slot].bssid, bssid, 6);
+            det->beacon_ssids[slot].ssid_len = ssid_len;
+            memcpy(det->beacon_ssids[slot].ssid, ssid, ssid_len);
+            det->beacon_ssids[slot].ssid[ssid_len] = '\0';
+            det->beacon_ssids[slot].ms = now;
+        }
+    }
+    for (i = 0; i < BEACON_SEEN; i++) {
+        if (det->beacon_bssids[i].used) {
+            nb++;
+        }
+        if (det->beacon_ssids[i].used) {
+            ns++;
+        }
+    }
+    if (nb < det->limits.beacon_threshold && ns < det->limits.beacon_threshold) {
+        return 0;
+    }
+    fill_alert(alert, WATCH_ALERT_BEACON_FLOOD, channel, bssid, ssid, ssid_len,
+               (uint16_t)(nb > ns ? nb : ns), rssi);
+    memset(det->beacon_bssids, 0, sizeof(det->beacon_bssids));
+    memset(det->beacon_ssids, 0, sizeof(det->beacon_ssids));
+    det->beacon_until = now + det->limits.cooldown_ms;
+    return 1;
+}
+
+static probe_bucket_t *probe_slot(watch_detect_t *det, const uint8_t bssid[6], uint32_t now)
+{
+    int i;
+    int free_i = -1;
+    int oldest = 0;
+    for (i = 0; i < PROBE_BUCKETS; i++) {
+        probe_bucket_t *b = &det->probes[i];
+        if (b->used && mac_eq(b->bssid, bssid)) {
+            b->last_ms = now;
+            return b;
+        }
+        if (!b->used && free_i < 0) {
+            free_i = i;
+        }
+        if (b->used && det->probes[i].last_ms < det->probes[oldest].last_ms) {
+            oldest = i;
+        }
+    }
+    if (free_i < 0) {
+        free_i = oldest;
+        memset(&det->probes[free_i], 0, sizeof(det->probes[free_i]));
+    }
+    det->probes[free_i].used = 1;
+    memcpy(det->probes[free_i].bssid, bssid, 6);
+    det->probes[free_i].last_ms = now;
+    return &det->probes[free_i];
+}
+
+static int note_probe_spoof(watch_detect_t *det, uint32_t now, uint8_t channel, const uint8_t bssid[6],
+                            const char *ssid, uint8_t ssid_len, int8_t rssi, watch_alert_t *alert)
+{
+    probe_bucket_t *b;
+    int i;
+
+    if (ssid == NULL || ssid_len == 0) {
+        return 0;
+    }
+    b = probe_slot(det, bssid, now);
+    if (cooling(now, b->until)) {
+        return 0;
+    }
+    if (!b->open || (uint32_t)(now - b->window_ms) >= det->limits.probe_window_ms) {
+        b->open = 1;
+        b->window_ms = now;
+        b->n = 0;
+    }
+    for (i = 0; i < b->n; i++) {
+        if (ssid_eq(b->ssid[i], b->ssid_len[i], ssid, ssid_len)) {
+            return 0;
+        }
+    }
+    if (b->n < PROBE_SSIDS) {
+        b->ssid_len[b->n] = ssid_len;
+        memcpy(b->ssid[b->n], ssid, ssid_len);
+        b->ssid[b->n][ssid_len] = '\0';
+        b->n++;
+    }
+    if (b->n < det->limits.probe_threshold) {
+        return 0;
+    }
+    fill_alert(alert, WATCH_ALERT_PROBE_SPOOF, channel, bssid, ssid, ssid_len, b->n, rssi);
+    b->n = 0;
+    b->open = 0;
+    b->until = now + det->limits.cooldown_ms;
+    return 1;
+}
+
 int watch_detect_observe(watch_detect_t *det, uint32_t now_ms, watch_frame_kind_t kind,
                          uint8_t channel, const uint8_t bssid[6], const char *ssid,
                          uint8_t ssid_len, int8_t rssi, watch_alert_t *alert)
 {
     flood_bucket_t *bucket;
+    int named = 0;
 
     if (det == NULL || bssid == NULL || alert == NULL) {
         return 0;
@@ -573,8 +852,17 @@ int watch_detect_observe(watch_detect_t *det, uint32_t now_ms, watch_frame_kind_
         bucket = flood_slot(det, bssid, channel, now_ms);
         return note_flood(det, bucket, now_ms, kind == WATCH_FRAME_DEAUTH, rssi, alert);
     case WATCH_FRAME_BEACON:
+        named = note_ap(det, now_ms, channel, bssid, ssid, ssid_len, rssi, alert);
+        if (note_beacon_flood(det, now_ms, channel, bssid, ssid, ssid_len, rssi, alert) == 1) {
+            return 1;
+        }
+        return named;
     case WATCH_FRAME_PROBE_RESP:
-        return note_ap(det, now_ms, channel, bssid, ssid, ssid_len, rssi, alert);
+        named = note_ap(det, now_ms, channel, bssid, ssid, ssid_len, rssi, alert);
+        if (note_probe_spoof(det, now_ms, channel, bssid, ssid, ssid_len, rssi, alert) == 1) {
+            return 1;
+        }
+        return named;
     default:
         return 0;
     }
