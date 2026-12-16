@@ -22,10 +22,12 @@ BLE advertising is transmit, in the Bluetooth sense. That is how the phone finds
 | --- | --- |
 | Board | Vicharak Shrike-Fi |
 | Chip | ESP32-S3, 240 MHz |
-| Flash | 4 MB, DIO, 80 MHz (boots on a 4 MB part and on an 8 MB part) |
+| Flash | 4 MB, DIO, 80 MHz |
 | LED | GPIO21, active high |
 | Console | USB Serial/JTAG on the native USB-C port, VID `303A` PID `1001` |
 | Radio | 2.4 GHz only. No 5 GHz. |
+
+The image header is 4 MB. On an 8 MB chip the boot log warns that the detected size is larger than the header, then keeps using 4 MB. The image still starts. That is what an 8 MB bench board did with this header size.
 
 The country setting is India, channels 1 to 13, because that is where this board is from. The hop list still decides which of those channels are used. Default is 1, 6 and 11.
 
