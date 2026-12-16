@@ -16,6 +16,26 @@ I have not confirmed silence with a second sniffer. The CI job builds the binary
 
 BLE advertising is transmit, in the Bluetooth sense. That is how the phone finds the board. The Wi-Fi radio path above is the one that stays receive-only. Wi-Fi and BLE share the antenna, so while your phone is connected the sniffer misses some frames. Hopping still runs.
 
+## Screenshots
+
+These come from a real board on 16 Dec 2026, running 0.2.0 on a Windows laptop. The passkey is blanked out.
+
+Boot log. It says receive only and lists the BLE UUIDs.
+
+![Serial log at boot](docs/images/01-boot.png)
+
+The serial CLI: `help` and `status`.
+
+![Serial CLI help and status](docs/images/02-cli-status.png)
+
+`config get` and the saved alert history.
+
+![Config and saved alerts](docs/images/03-config-alerts.png)
+
+A laptop that is not paired can read status, but config and history reads and config writes come back with Insufficient Authentication.
+
+![BLE access checks without pairing](docs/images/04-ble-unpaired.png)
+
 ## Hardware
 
 | Item | Value |
