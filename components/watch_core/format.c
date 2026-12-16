@@ -23,6 +23,10 @@ const char *watch_alert_type_name(watch_alert_type_t type)
         return "evil_twin";
     case WATCH_ALERT_ROGUE_BSSID:
         return "rogue_bssid";
+    case WATCH_ALERT_BEACON_FLOOD:
+        return "beacon_flood";
+    case WATCH_ALERT_PROBE_SPOOF:
+        return "probe_spoof";
     default: {
         watch_alert_type_t unexpected = type;
         (void)unexpected;
@@ -70,8 +74,9 @@ static int finish(char *dst, size_t dst_len, size_t used)
 int watch_alert_format(const watch_alert_t *alert, uint32_t uptime_s, char *dst, size_t dst_len)
 {
     char bssid[18];
-    char prefix[96];
-    char suffix[48];
+    char prefix[128];
+    char suffix[96];
+    char extra[32];
     size_t used;
     int n;
     const char *type_name;
@@ -85,13 +90,18 @@ int watch_alert_format(const watch_alert_t *alert, uint32_t uptime_s, char *dst,
     type_name = watch_alert_type_name(alert->type);
     watch_format_bssid(alert->bssid, bssid);
     n = snprintf(prefix, sizeof(prefix),
-                 "{\"type\":\"%s\",\"channel\":%u,\"bssid\":\"%s\",\"ssid\":\"",
-                 type_name, alert->channel, bssid);
+                 "{\"schema\":%d,\"type\":\"%s\",\"channel\":%u,\"bssid\":\"%s\",\"ssid\":\"",
+                 WATCH_JSON_SCHEMA, type_name, alert->channel, bssid);
     if (n < 0 || (size_t)n >= sizeof(prefix)) {
         return -1;
     }
-    n = snprintf(suffix, sizeof(suffix), "\",\"count\":%u,\"rssi\":%d,\"uptime\":%" PRIu32 "}",
-                 alert->count, (int)alert->rssi, uptime_s);
+    extra[0] = '\0';
+    if (alert->type == WATCH_ALERT_EVIL_TWIN) {
+        snprintf(extra, sizeof(extra), ",\"confidence\":\"%s\"",
+                 alert->confidence == WATCH_CONF_HIGH ? "high" : "low");
+    }
+    n = snprintf(suffix, sizeof(suffix), "\",\"count\":%u,\"rssi\":%d,\"uptime\":%" PRIu32 ",\"boot\":%u%s}",
+                 alert->count, (int)alert->rssi, uptime_s, (unsigned)alert->boot, extra);
     if (n < 0 || (size_t)n >= sizeof(suffix)) {
         return -1;
     }
@@ -113,7 +123,7 @@ int watch_alert_format(const watch_alert_t *alert, uint32_t uptime_s, char *dst,
 
 int watch_status_format(const watch_status_t *status, char *dst, size_t dst_len)
 {
-    char body[320];
+    char body[1800];
     size_t used = 0;
     int n;
 
@@ -121,10 +131,10 @@ int watch_status_format(const watch_status_t *status, char *dst, size_t dst_len)
         return -1;
     }
     n = snprintf(body, sizeof(body),
-                 "{\"mode\":\"monitor\",\"channel\":%u,\"deauth\":%" PRIu32 ",\"disassoc\":%" PRIu32 ","
+                 "{\"schema\":%d,\"mode\":\"monitor\",\"channel\":%u,\"deauth\":%" PRIu32 ",\"disassoc\":%" PRIu32 ","
                  "\"beacons\":%" PRIu32 ",\"probes\":%" PRIu32 ",\"alerts\":%" PRIu32 ",\"dropped\":%" PRIu32 ",\"uptime\":%" PRIu32 ","
                  "\"version\":\"",
-                 status->channel, status->deauth, status->disassoc, status->beacons,
+                 WATCH_JSON_SCHEMA, status->channel, status->deauth, status->disassoc, status->beacons,
                  status->probes, status->alerts, status->dropped, status->uptime_s);
     if (n < 0 || (size_t)n >= sizeof(body)) {
         return -1;
@@ -141,10 +151,33 @@ int watch_status_format(const watch_status_t *status, char *dst, size_t dst_len)
     if (append_escaped(body, sizeof(body), &used, status->led) != 0) {
         return -1;
     }
-    if (used + 2 >= sizeof(body)) {
+    if (used + 16 >= sizeof(body)) {
         return -1;
     }
     body[used++] = '"';
+    memcpy(body + used, ",\"channels\":[", 13);
+    used += 13;
+    if (status->chans != NULL) {
+        size_t i;
+        for (i = 0; i < status->n_chans; i++) {
+            char piece[128];
+            int pn = snprintf(piece, sizeof(piece),
+                              "%s{\"ch\":%u,\"deauth\":%" PRIu32 ",\"disassoc\":%" PRIu32 ",\"beacons\":%" PRIu32
+                              ",\"probes\":%" PRIu32 ",\"rssi\":%d}",
+                              i == 0 ? "" : ",", status->chans[i].channel, status->chans[i].deauth,
+                              status->chans[i].disassoc, status->chans[i].beacons, status->chans[i].probes,
+                              (int)status->chans[i].rssi);
+            if (pn < 0 || used + (size_t)pn + 2 >= sizeof(body)) {
+                return -1;
+            }
+            memcpy(body + used, piece, (size_t)pn);
+            used += (size_t)pn;
+        }
+    }
+    if (used + 2 >= sizeof(body)) {
+        return -1;
+    }
+    body[used++] = ']';
     body[used++] = '}';
     if (used >= dst_len) {
         return -1;
@@ -155,7 +188,7 @@ int watch_status_format(const watch_status_t *status, char *dst, size_t dst_len)
 
 int watch_config_format(const watch_config_view_t *cfg, char *dst, size_t dst_len)
 {
-    char body[512];
+    char body[800];
     size_t used;
     int n;
 
@@ -163,9 +196,14 @@ int watch_config_format(const watch_config_view_t *cfg, char *dst, size_t dst_le
         return -1;
     }
     n = snprintf(body, sizeof(body),
-                 "{\"threshold\":%u,\"window_ms\":%" PRIu32 ",\"dwell_ms\":%" PRIu32 ",\"cooldown_ms\":%" PRIu32 ","
+                 "{\"schema\":%d,\"threshold\":%u,\"deauth_threshold\":%u,\"deauth_window_ms\":%" PRIu32 ","
+                 "\"window_ms\":%" PRIu32 ",\"disassoc_threshold\":%u,\"disassoc_window_ms\":%" PRIu32 ","
+                 "\"beacon_threshold\":%u,\"beacon_window_ms\":%" PRIu32 ",\"probe_threshold\":%u,"
+                 "\"probe_window_ms\":%" PRIu32 ",\"dwell_ms\":%" PRIu32 ",\"cooldown_ms\":%" PRIu32 ","
                  "\"hold_ms\":%" PRIu32 ",\"twin_min\":%u,\"channels\":\"",
-                 cfg->threshold, cfg->window_ms, cfg->dwell_ms, cfg->cooldown_ms,
+                 WATCH_JSON_SCHEMA, cfg->threshold, cfg->threshold, cfg->window_ms, cfg->window_ms,
+                 cfg->disassoc_threshold, cfg->disassoc_window_ms, cfg->beacon_threshold, cfg->beacon_window_ms,
+                 cfg->probe_threshold, cfg->probe_window_ms, cfg->dwell_ms, cfg->cooldown_ms,
                  cfg->hold_ms, cfg->twin_min);
     if (n < 0 || (size_t)n >= sizeof(body)) {
         return -1;

@@ -1,4 +1,5 @@
 #include "ble_svc.h"
+#include "runtime.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -26,7 +27,8 @@
  * 8a1c0001-4e57-4b21-9c30-5f1a2b3c4d5e  service
  * 8a1c0002-4e57-4b21-9c30-5f1a2b3c4d5e  alert notify
  * 8a1c0003-4e57-4b21-9c30-5f1a2b3c4d5e  status read
- * 8a1c0004-4e57-4b21-9c30-5f1a2b3c4d5e  config write
+ * 8a1c0004-4e57-4b21-9c30-5f1a2b3c4d5e  config read and write
+ * 8a1c0005-4e57-4b21-9c30-5f1a2b3c4d5e  alert history read
  */
 static const ble_uuid128_t UUID_SVC =
     BLE_UUID128_INIT(0x5e, 0x4d, 0x3c, 0x2b, 0x1a, 0x5f, 0x30, 0x9c,
@@ -40,21 +42,26 @@ static const ble_uuid128_t UUID_STATUS =
 static const ble_uuid128_t UUID_CONFIG =
     BLE_UUID128_INIT(0x5e, 0x4d, 0x3c, 0x2b, 0x1a, 0x5f, 0x30, 0x9c,
                      0x21, 0x4b, 0x57, 0x4e, 0x04, 0x00, 0x1c, 0x8a);
+static const ble_uuid128_t UUID_HISTORY =
+    BLE_UUID128_INIT(0x5e, 0x4d, 0x3c, 0x2b, 0x1a, 0x5f, 0x30, 0x9c,
+                     0x21, 0x4b, 0x57, 0x4e, 0x05, 0x00, 0x1c, 0x8a);
 
 static const char *TAG = "ble";
 
 #define BLE_WRITE_MAX 240
-#define BLE_READ_MAX 400
+#define BLE_READ_MAX 1800
 
 static SemaphoreHandle_t s_mu;
 static ble_svc_cbs_t s_cbs;
 static uint16_t s_alert_handle;
 static uint16_t s_status_handle;
 static uint16_t s_config_handle;
+static uint16_t s_history_handle;
 static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 static int s_notify;
 static uint8_t s_own_addr_type;
 static char s_name[21];
+static int s_store_ready;
 
 void ble_store_config_init(void);
 
@@ -100,12 +107,27 @@ static void maybe_clear_bonds(void)
 
 static int passkey_value(uint32_t *out)
 {
-    int key = CONFIG_DEAUTH_WATCH_BLE_PASSKEY;
-    if (key < 0 || key > 999999) {
+    uint32_t key = runtime_passkey();
+    if (key > 999999) {
         return -1;
     }
-    *out = (uint32_t)key;
+    *out = key;
     return 0;
+}
+
+void ble_svc_clear_bonds(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("nimble_bond", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        nvs_erase_all(h);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    if (s_store_ready && ble_store_clear() != 0) {
+        ESP_LOGW(TAG, "bond store clear returned an error; NVS was still erased");
+    }
+    ESP_LOGW(TAG, "BLE bonds cleared, the phone has to pair again");
 }
 
 /* Config reads and writes need an encrypted, MITM-authenticated link.
@@ -131,7 +153,8 @@ static int append_full(struct os_mbuf *om, const char *text)
 
 static int read_into(struct os_mbuf *om, int (*fn)(char *, size_t, void *))
 {
-    char buf[BLE_READ_MAX];
+    /* GATT access runs on the NimBLE host task, one call at a time. */
+    static char buf[BLE_READ_MAX];
     int n;
     if (fn == NULL) {
         return BLE_ATT_ERR_UNLIKELY;
@@ -162,6 +185,13 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
                 return sec;
             }
             return read_into(ctxt->om, s_cbs.read_config);
+        }
+        if (attr_handle == s_history_handle) {
+            int sec = require_paired(conn_handle);
+            if (sec != 0) {
+                return sec;
+            }
+            return read_into(ctxt->om, s_cbs.read_history);
         }
         return BLE_ATT_ERR_UNLIKELY;
     }
@@ -216,6 +246,11 @@ static const struct ble_gatt_svc_def s_svcs[] = {
                          BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP |
                          BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_AUTHEN,
             },
+            {
+                .uuid = &UUID_HISTORY.u,
+                .access_cb = gatt_access,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_READ_AUTHEN,
+            },
             {0},
         },
     },
@@ -234,6 +269,8 @@ static void on_register(struct ble_gatt_register_ctxt *ctxt, void *arg)
         s_status_handle = ctxt->chr.val_handle;
     } else if (ble_uuid_cmp(ctxt->chr.chr_def->uuid, &UUID_CONFIG.u) == 0) {
         s_config_handle = ctxt->chr.val_handle;
+    } else if (ble_uuid_cmp(ctxt->chr.chr_def->uuid, &UUID_HISTORY.u) == 0) {
+        s_history_handle = ctxt->chr.val_handle;
     }
 }
 
@@ -472,7 +509,7 @@ int ble_svc_start(const char *name, const ble_svc_cbs_t *cbs)
         if (passkey_value(&key) != 0) {
             ESP_LOGE(TAG, "menuconfig passkey is out of range, pairing will be refused");
         } else {
-            ESP_LOGI(TAG, "BLE passkey is %06" PRIu32 " (change the menuconfig default before you rely on this board)", key);
+            ESP_LOGI(TAG, "BLE passkey is %06" PRIu32, key);
         }
     }
 
@@ -494,6 +531,7 @@ int ble_svc_start(const char *name, const ble_svc_cbs_t *cbs)
         return -1;
     }
     ble_store_config_init();
+    s_store_ready = 1;
     nimble_port_freertos_init(host_task);
     return 0;
 }

@@ -1,4 +1,4 @@
-# Shrike-Fi, 4 MB flash. Same layout as Cloakshrike.
+# Same layout as Cloakshrike. The image header is 8 MB. This table fits in the first 3 MB.
 # Name,     Type, SubType, Offset,   Size, Flags
 nvs,        data, nvs,     0x9000,   0x6000,
 phy_init,   data, phy,     0xf000,   0x1000,

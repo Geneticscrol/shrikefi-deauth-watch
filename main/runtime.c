@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -38,6 +39,12 @@ static uint32_t s_beacons;
 static uint32_t s_probes;
 static uint32_t s_alerts;
 static int64_t s_boot_us;
+static watch_history_t s_hist;
+static watch_chan_t s_chans[13];
+static uint32_t s_passkey;
+static int s_passkey_fixed;
+static uint16_t s_boot;
+static char s_channels_applied[WATCH_CHANNEL_SPEC_MAX + 1];
 
 static uint32_t now_ms(void)
 {
@@ -54,6 +61,18 @@ static int hop_from_spec(const char *spec, uint8_t *channels, size_t *n_out)
     return watch_channels_parse(spec, channels, WATCH_CHANNELS_MAX, n_out);
 }
 
+static void remember_channels(const char *spec)
+{
+    if (spec == NULL) {
+        spec = "";
+    }
+    if (s_channels_applied[0] != '\0' && strcmp(s_channels_applied, spec) != 0 && s_det != NULL) {
+        watch_detect_note_channels_changed(s_det);
+        ESP_LOGI(TAG, "channel list changed, beacon and twin baselines cleared");
+    }
+    snprintf(s_channels_applied, sizeof(s_channels_applied), "%s", spec);
+}
+
 static void apply_hop_locked(void)
 {
     uint8_t channels[WATCH_CHANNELS_MAX];
@@ -61,6 +80,7 @@ static void apply_hop_locked(void)
     if (hop_from_spec(s_cfg.channels, channels, &n) != 0) {
         return;
     }
+    remember_channels(s_cfg.channels);
     sniffer_set_hop(channels, n, s_cfg.dwell_ms);
 }
 
@@ -73,6 +93,12 @@ static void load_kconfig(runtime_cfg_t *cfg)
     memset(cfg, 0, sizeof(*cfg));
     cfg->limits.flood_threshold = CONFIG_DEAUTH_WATCH_FLOOD_THRESHOLD;
     cfg->limits.window_ms = CONFIG_DEAUTH_WATCH_WINDOW_MS;
+    cfg->limits.disassoc_threshold = CONFIG_DEAUTH_WATCH_DISASSOC_THRESHOLD;
+    cfg->limits.disassoc_window_ms = CONFIG_DEAUTH_WATCH_DISASSOC_WINDOW_MS;
+    cfg->limits.beacon_threshold = CONFIG_DEAUTH_WATCH_BEACON_THRESHOLD;
+    cfg->limits.beacon_window_ms = CONFIG_DEAUTH_WATCH_BEACON_WINDOW_MS;
+    cfg->limits.probe_threshold = CONFIG_DEAUTH_WATCH_PROBE_THRESHOLD;
+    cfg->limits.probe_window_ms = CONFIG_DEAUTH_WATCH_PROBE_WINDOW_MS;
     cfg->limits.cooldown_ms = CONFIG_DEAUTH_WATCH_COOLDOWN_MS;
     cfg->limits.twin_min_bssids = CONFIG_DEAUTH_WATCH_TWIN_MIN_BSSIDS;
     cfg->dwell_ms = CONFIG_DEAUTH_WATCH_DWELL_MS;
@@ -114,6 +140,24 @@ static void nvs_load(runtime_cfg_t *cfg)
     if (nvs_get_u32(h, "win", &u32) == ESP_OK && u32 >= WATCH_WINDOW_MIN_MS && u32 <= WATCH_WINDOW_MAX_MS) {
         cfg->limits.window_ms = u32;
     }
+    if (nvs_get_u16(h, "dthr", &u16) == ESP_OK && u16 >= WATCH_THRESHOLD_MIN && u16 <= WATCH_THRESHOLD_MAX) {
+        cfg->limits.disassoc_threshold = u16;
+    }
+    if (nvs_get_u32(h, "dwin", &u32) == ESP_OK && u32 >= WATCH_WINDOW_MIN_MS && u32 <= WATCH_WINDOW_MAX_MS) {
+        cfg->limits.disassoc_window_ms = u32;
+    }
+    if (nvs_get_u16(h, "bthr", &u16) == ESP_OK && u16 >= WATCH_THRESHOLD_MIN && u16 <= WATCH_BEACON_THRESHOLD_MAX) {
+        cfg->limits.beacon_threshold = u16;
+    }
+    if (nvs_get_u32(h, "bwin", &u32) == ESP_OK && u32 >= WATCH_WINDOW_MIN_MS && u32 <= WATCH_WINDOW_MAX_MS) {
+        cfg->limits.beacon_window_ms = u32;
+    }
+    if (nvs_get_u16(h, "pthr", &u16) == ESP_OK && u16 >= WATCH_THRESHOLD_MIN && u16 <= WATCH_PROBE_THRESHOLD_MAX) {
+        cfg->limits.probe_threshold = u16;
+    }
+    if (nvs_get_u32(h, "pwin", &u32) == ESP_OK && u32 >= WATCH_WINDOW_MIN_MS && u32 <= WATCH_WINDOW_MAX_MS) {
+        cfg->limits.probe_window_ms = u32;
+    }
     if (nvs_get_u32(h, "dwell", &u32) == ESP_OK && u32 >= WATCH_DWELL_MIN_MS && u32 <= WATCH_DWELL_MAX_MS) {
         cfg->dwell_ms = u32;
     }
@@ -152,6 +196,24 @@ static int nvs_store(const runtime_cfg_t *cfg)
         err = nvs_set_u32(h, "win", cfg->limits.window_ms);
     }
     if (err == ESP_OK) {
+        err = nvs_set_u16(h, "dthr", cfg->limits.disassoc_threshold);
+    }
+    if (err == ESP_OK) {
+        err = nvs_set_u32(h, "dwin", cfg->limits.disassoc_window_ms);
+    }
+    if (err == ESP_OK) {
+        err = nvs_set_u16(h, "bthr", cfg->limits.beacon_threshold);
+    }
+    if (err == ESP_OK) {
+        err = nvs_set_u32(h, "bwin", cfg->limits.beacon_window_ms);
+    }
+    if (err == ESP_OK) {
+        err = nvs_set_u16(h, "pthr", cfg->limits.probe_threshold);
+    }
+    if (err == ESP_OK) {
+        err = nvs_set_u32(h, "pwin", cfg->limits.probe_window_ms);
+    }
+    if (err == ESP_OK) {
         err = nvs_set_u32(h, "dwell", cfg->dwell_ms);
     }
     if (err == ESP_OK) {
@@ -187,6 +249,114 @@ static void nvs_clear(void)
     nvs_close(h);
 }
 
+static void history_load(void)
+{
+    nvs_handle_t h;
+    uint8_t blob[WATCH_HISTORY_BLOB_MAX];
+    size_t len = sizeof(blob);
+    watch_history_clear(&s_hist);
+    if (nvs_open("watch_hist", NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    if (nvs_get_blob(h, "log", blob, &len) == ESP_OK) {
+        watch_history_import(&s_hist, blob, len);
+    }
+    nvs_close(h);
+}
+
+static uint8_t s_hist_blob[WATCH_HISTORY_BLOB_MAX];
+
+static void history_store(size_t n)
+{
+    nvs_handle_t h;
+    if (n == 0 || nvs_open("watch_hist", NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    nvs_set_blob(h, "log", s_hist_blob, n);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+static void note_channel(uint8_t channel, watch_frame_kind_t kind, int8_t rssi)
+{
+    watch_chan_t *c;
+    if (channel < 1 || channel > 13) {
+        return;
+    }
+    c = &s_chans[channel - 1];
+    c->channel = channel;
+    c->rssi = rssi;
+    switch (kind) {
+    case WATCH_FRAME_DEAUTH:
+        c->deauth++;
+        break;
+    case WATCH_FRAME_DISASSOC:
+        c->disassoc++;
+        break;
+    case WATCH_FRAME_BEACON:
+        c->beacons++;
+        break;
+    case WATCH_FRAME_PROBE_RESP:
+        c->probes++;
+        break;
+    default:
+        break;
+    }
+}
+
+static void load_boot(void)
+{
+    nvs_handle_t h;
+    uint32_t n = 0;
+    if (nvs_open("watch_hist", NVS_READWRITE, &h) != ESP_OK) {
+        s_boot = 1;
+        ESP_LOGW(TAG, "boot counter not stored, using 1");
+        return;
+    }
+    if (nvs_get_u32(h, "boot", &n) != ESP_OK) {
+        n = 0;
+    }
+    if (n < 0xffffu) {
+        n++;
+    }
+    s_boot = (uint16_t)n;
+    nvs_set_u32(h, "boot", n);
+    nvs_commit(h);
+    nvs_close(h);
+    ESP_LOGI(TAG, "boot %" PRIu32, n);
+}
+
+static void load_passkey(void)
+{
+    nvs_handle_t h;
+    uint32_t key = 0;
+    esp_err_t err;
+#if CONFIG_DEAUTH_WATCH_DEV_FIXED_PASSKEY
+    s_passkey_fixed = 1;
+    s_passkey = (uint32_t)CONFIG_DEAUTH_WATCH_BLE_PASSKEY;
+    ESP_LOGW(TAG, "dev build: BLE passkey is fixed by menuconfig");
+#else
+    s_passkey_fixed = 0;
+    err = nvs_open("watch_sec", NVS_READONLY, &h);
+    if (err == ESP_OK && nvs_get_u32(h, "pkey", &key) == ESP_OK && key <= 999999) {
+        s_passkey = key;
+        nvs_close(h);
+    } else {
+        if (err == ESP_OK) {
+            nvs_close(h);
+        }
+        s_passkey = esp_random() % 1000000u;
+        if (nvs_open("watch_sec", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_set_u32(h, "pkey", s_passkey);
+            nvs_commit(h);
+            nvs_close(h);
+        }
+        ESP_LOGI(TAG, "new BLE passkey stored");
+    }
+#endif
+    ESP_LOGI(TAG, "BLE passkey is %06" PRIu32, s_passkey);
+}
+
 static void push_detect_locked(void)
 {
     char err[64];
@@ -210,7 +380,10 @@ void runtime_init(void)
     s_cfg = s_kconfig;
     nvs_load(&s_cfg);
     s_det = watch_detect_create(&s_cfg.limits);
-    snprintf(s_last_alert, sizeof(s_last_alert), "{}");
+    history_load();
+    load_boot();
+    load_passkey();
+    snprintf(s_last_alert, sizeof(s_last_alert), "{\"schema\":2}");
     if (s_det != NULL) {
         push_detect_locked();
     }
@@ -227,6 +400,7 @@ void runtime_start_radio(void)
         channels[2] = 11;
         n = 3;
     }
+    remember_channels(s_cfg.channels);
     ESP_ERROR_CHECK(sniffer_start(channels, n, s_cfg.dwell_ms, runtime_on_frame, NULL));
 }
 
@@ -238,6 +412,7 @@ void runtime_on_frame(const sniffer_frame_t *frame, void *ctx)
     uint32_t hold;
     uint32_t cool;
     int hit = 0;
+    size_t hist_n = 0;
     char bssid[18];
 
     (void)ctx;
@@ -272,26 +447,32 @@ void runtime_on_frame(const sniffer_frame_t *frame, void *ctx)
     default:
         break;
     }
+    note_channel(frame->channel, frame->kind, frame->rssi);
     hit = watch_detect_observe(s_det, now, frame->kind, frame->channel, frame->bssid,
-                               frame->ssid, frame->ssid_len, frame->rssi, &alert);
+                               frame->ssid, frame->ssid_len, frame->rssi, frame->security, &alert);
     if (hit == 1) {
         s_alerts++;
+        alert.boot = s_boot;
         if (watch_alert_format(&alert, uptime_s(), s_last_alert, sizeof(s_last_alert)) < 0) {
             snprintf(s_last_alert, sizeof(s_last_alert), "{}");
         }
         memcpy(json, s_last_alert, sizeof(json));
         hold = s_cfg.hold_ms;
         cool = s_cfg.limits.cooldown_ms;
+        watch_history_push(&s_hist, &alert, uptime_s());
+        hist_n = watch_history_export(&s_hist, s_hist_blob, sizeof(s_hist_blob));
     }
     xSemaphoreGive(s_mu);
     if (hit != 1) {
         return;
     }
-    led_note_alert(now, hold, cool);
+    history_store(hist_n);
+    led_note_alert(now, hold, cool, alert.type);
     watch_format_bssid(alert.bssid, bssid);
-    ESP_LOGW(TAG, "alert %s ch=%u bssid=%s ssid=%s count=%u rssi=%d",
+    ESP_LOGW(TAG, "alert %s ch=%u bssid=%s ssid=%s count=%u rssi=%d boot=%u",
              watch_alert_type_name(alert.type), alert.channel, bssid,
-             alert.ssid_len > 0 ? alert.ssid : "", alert.count, (int)alert.rssi);
+             alert.ssid_len > 0 ? alert.ssid : "", alert.count, (int)alert.rssi,
+             (unsigned)alert.boot);
     if (ble_svc_notify(json) != 0) {
         ESP_LOGI(TAG, "alert logged, no BLE subscriber");
     }
@@ -300,9 +481,13 @@ void runtime_on_frame(const sniffer_frame_t *frame, void *ctx)
 int runtime_write_status(char *dst, size_t dst_len, void *ctx)
 {
     watch_status_t st;
+    watch_chan_t seen[13];
+    size_t nseen = 0;
+    int i;
     int n;
     (void)ctx;
     memset(&st, 0, sizeof(st));
+    memset(seen, 0, sizeof(seen));
     xSemaphoreTake(s_mu, portMAX_DELAY);
     st.channel = sniffer_channel();
     st.deauth = s_deauth;
@@ -314,6 +499,13 @@ int runtime_write_status(char *dst, size_t dst_len, void *ctx)
     st.uptime_s = uptime_s();
     st.version = WATCH_FW_VERSION;
     st.led = led_state_name();
+    for (i = 0; i < 13; i++) {
+        if (s_chans[i].channel != 0) {
+            seen[nseen++] = s_chans[i];
+        }
+    }
+    st.chans = seen;
+    st.n_chans = nseen;
     n = watch_status_format(&st, dst, dst_len);
     xSemaphoreGive(s_mu);
     return n;
@@ -340,6 +532,12 @@ int runtime_write_config(char *dst, size_t dst_len, void *ctx)
     xSemaphoreTake(s_mu, portMAX_DELAY);
     view.threshold = s_cfg.limits.flood_threshold;
     view.window_ms = s_cfg.limits.window_ms;
+    view.disassoc_threshold = s_cfg.limits.disassoc_threshold;
+    view.disassoc_window_ms = s_cfg.limits.disassoc_window_ms;
+    view.beacon_threshold = s_cfg.limits.beacon_threshold;
+    view.beacon_window_ms = s_cfg.limits.beacon_window_ms;
+    view.probe_threshold = s_cfg.limits.probe_threshold;
+    view.probe_window_ms = s_cfg.limits.probe_window_ms;
     view.dwell_ms = s_cfg.dwell_ms;
     view.cooldown_ms = s_cfg.limits.cooldown_ms;
     view.hold_ms = s_cfg.hold_ms;
@@ -355,7 +553,6 @@ int runtime_apply_json(const char *json, char *err, size_t err_len, void *ctx)
 {
     watch_cfg_patch_t patch;
     int limits_changed = 0;
-    int save = 0;
     (void)ctx;
 
     if (watch_cfg_parse(json, &patch, err, err_len) != 0) {
@@ -378,8 +575,32 @@ int runtime_apply_json(const char *json, char *err, size_t err_len, void *ctx)
             next.limits.flood_threshold = patch.threshold;
             limits_changed = 1;
         }
+        if (patch.has_disassoc_threshold) {
+            next.limits.disassoc_threshold = patch.disassoc_threshold;
+            limits_changed = 1;
+        }
+        if (patch.has_beacon_threshold) {
+            next.limits.beacon_threshold = patch.beacon_threshold;
+            limits_changed = 1;
+        }
+        if (patch.has_probe_threshold) {
+            next.limits.probe_threshold = patch.probe_threshold;
+            limits_changed = 1;
+        }
         if (patch.has_window_ms) {
             next.limits.window_ms = patch.window_ms;
+            limits_changed = 1;
+        }
+        if (patch.has_disassoc_window_ms) {
+            next.limits.disassoc_window_ms = patch.disassoc_window_ms;
+            limits_changed = 1;
+        }
+        if (patch.has_beacon_window_ms) {
+            next.limits.beacon_window_ms = patch.beacon_window_ms;
+            limits_changed = 1;
+        }
+        if (patch.has_probe_window_ms) {
+            next.limits.probe_window_ms = patch.probe_window_ms;
             limits_changed = 1;
         }
         if (patch.has_cooldown_ms) {
@@ -426,8 +647,7 @@ int runtime_apply_json(const char *json, char *err, size_t err_len, void *ctx)
         }
         apply_hop_locked();
     }
-    save = patch.save;
-    if (save) {
+    {
         runtime_cfg_t snap = s_cfg;
         xSemaphoreGive(s_mu);
         if (nvs_store(&snap) != 0) {
@@ -439,8 +659,103 @@ int runtime_apply_json(const char *json, char *err, size_t err_len, void *ctx)
         ESP_LOGI(TAG, "config saved");
         return 0;
     }
+}
+
+int runtime_write_history(char *dst, size_t dst_len, void *ctx)
+{
+    int n;
+    (void)ctx;
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    n = watch_history_format(&s_hist, dst, dst_len, NULL);
     xSemaphoreGive(s_mu);
+    return n;
+}
+
+void runtime_alerts_clear(void)
+{
+    nvs_handle_t h;
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    watch_history_clear(&s_hist);
+    xSemaphoreGive(s_mu);
+    if (nvs_open("watch_hist", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_erase_all(h);
+        nvs_set_u32(h, "boot", s_boot);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "alert history cleared");
+}
+
+uint32_t runtime_passkey(void)
+{
+    return s_passkey;
+}
+
+int runtime_passkey_regen(char *err, size_t err_len)
+{
+    nvs_handle_t h;
+    if (s_passkey_fixed) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "passkey is fixed in menuconfig");
+        }
+        return -1;
+    }
+    s_passkey = esp_random() % 1000000u;
+    if (nvs_open("watch_sec", NVS_READWRITE, &h) != ESP_OK) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "nvs save failed");
+        }
+        return -1;
+    }
+    nvs_set_u32(h, "pkey", s_passkey);
+    nvs_commit(h);
+    nvs_close(h);
+    ESP_LOGI(TAG, "BLE passkey is %06" PRIu32, s_passkey);
     return 0;
+}
+
+int runtime_config_set_kv(const char *kv, char *err, size_t err_len)
+{
+    const char *eq;
+    char key[32];
+    char json[WATCH_ALLOW_SPEC_MAX + 80];
+    size_t klen;
+    int string_value;
+    if (kv == NULL) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "missing key=value");
+        }
+        return -1;
+    }
+    eq = strchr(kv, '=');
+    if (eq == NULL || eq == kv) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "use key=value");
+        }
+        return -1;
+    }
+    klen = (size_t)(eq - kv);
+    if (klen == 0 || klen >= sizeof(key)) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "bad key");
+        }
+        return -1;
+    }
+    memcpy(key, kv, klen);
+    key[klen] = '\0';
+    string_value = strcmp(key, "channels") == 0 || strcmp(key, "allow") == 0;
+    if (string_value) {
+        if (strchr(eq + 1, '"') != NULL) {
+            if (err != NULL && err_len > 0) {
+                snprintf(err, err_len, "quotes are not allowed in this value");
+            }
+            return -1;
+        }
+        snprintf(json, sizeof(json), "{\"%s\":\"%s\"}", key, eq + 1);
+    } else {
+        snprintf(json, sizeof(json), "{\"%s\":%s}", key, eq + 1);
+    }
+    return runtime_apply_json(json, err, err_len, NULL);
 }
 
 static void status_task(void *arg)

@@ -16,21 +16,61 @@ config DEAUTH_WATCH_DWELL_MS
         How long the radio stays on one channel before hopping.
 
 config DEAUTH_WATCH_FLOOD_THRESHOLD
-    int "Deauth or disassoc frames before an alert"
+    int "Deauth frames before an alert"
     default 10
     range 2 500
     help
-        Counted separately for deauth and disassoc, per BSSID and channel,
-        inside the window below. A normal disconnect is a few frames.
-        Raise this if a busy room alerts when nothing is wrong.
+        Deauth frames for one BSSID on one channel, inside the deauth window.
+        A normal disconnect is a few frames. Raise this if a busy room
+        alerts when nothing is wrong.
 
 config DEAUTH_WATCH_WINDOW_MS
-    int "Flood window (ms)"
+    int "Deauth window (ms)"
     default 5000
     range 200 60000
     help
-        Frames older than this no longer count toward the threshold.
-        The window restarts when it expires.
+        Deauth frames older than this no longer count. The window restarts
+        when it expires.
+
+config DEAUTH_WATCH_DISASSOC_THRESHOLD
+    int "Disassoc frames before an alert"
+    default 10
+    range 2 500
+
+config DEAUTH_WATCH_DISASSOC_WINDOW_MS
+    int "Disassoc window (ms)"
+    default 5000
+    range 200 60000
+
+config DEAUTH_WATCH_BEACON_THRESHOLD
+    int "New BSSID and SSID pairs before a beacon flood alert"
+    default 8
+    range 2 16
+    help
+        A beacon counts only the first time that BSSID and SSID are seen.
+        Each channel waits 30 seconds after boot, or after the channel
+        list changes, before new pairs can alert. Repeats of an access
+        point already heard do not count. The board remembers 64 pairs.
+        A full table does not drop an old pair to count a new one.
+
+config DEAUTH_WATCH_BEACON_WINDOW_MS
+    int "Beacon flood window (ms)"
+    default 10000
+    range 200 60000
+
+config DEAUTH_WATCH_PROBE_THRESHOLD
+    int "SSIDs from one BSSID before a probe-response alert"
+    default 3
+    range 2 8
+    help
+        Probe responses from one BSSID that advertise this many different
+        SSIDs inside the probe window. A normal access point answers for
+        one name.
+
+config DEAUTH_WATCH_PROBE_WINDOW_MS
+    int "Probe-response window (ms)"
+    default 10000
+    range 200 60000
 
 config DEAUTH_WATCH_COOLDOWN_MS
     int "Per-target alert cooldown (ms)"
@@ -54,9 +94,10 @@ config DEAUTH_WATCH_TWIN_MIN_BSSIDS
     default 2
     range 2 8
     help
-        Same SSID seen from at least this many BSSIDs that are not on
-        the allowlist. Two of your own access points with one SSID will
-        alert unless both BSSIDs are allowlisted.
+        Same visible SSID from at least this many physical access points
+        that were not already heard in the first 30 seconds after boot.
+        Addresses that belong to one radio count as one. An empty or
+        hidden SSID does not count.
 
 config DEAUTH_WATCH_ALLOWLIST
     string "SSID allowlist"
@@ -65,11 +106,11 @@ config DEAUTH_WATCH_ALLOWLIST
         Optional. Format:
         SSID=aa:bb:cc:dd:ee:ff,11:22:33:44:55:66;Other=aa:aa:aa:aa:aa:01
         Up to 8 SSIDs, 4 MAC addresses each, 180 characters.
-        An allowlisted SSID from any other BSSID raises a rogue alert.
-        SSIDs cannot contain '=' or ';' or a comma.
-        Empty disables the rogue check. The multiple-BSSID check still runs.
-        A mesh or repeater needs every real BSSID listed, or it looks like
-        a twin.
+        An allowlisted SSID from a different physical access point raises
+        a rogue alert. A virtual address of a listed radio counts as that
+        radio. SSIDs cannot contain '=' or ';' or a comma.
+        Empty disables the rogue check. The multiple-access-point check
+        still runs, after the 30 second learn window at boot.
 
 config DEAUTH_WATCH_BLE_NAME
     string "BLE device name"
@@ -78,17 +119,22 @@ config DEAUTH_WATCH_BLE_NAME
         Name shown in nRF Connect. Kept to 20 characters in the firmware
         so it fits in the advertising packet.
 
+config DEAUTH_WATCH_DEV_FIXED_PASSKEY
+    bool "Use a fixed BLE passkey (dev builds only)"
+    default n
+    help
+        Leave this off for a release. Each board then makes its own
+        passkey on first boot and stores it. Turning this on makes every
+        board you flash with this sdkconfig share one passkey.
+
 config DEAUTH_WATCH_BLE_PASSKEY
-    int "BLE pairing passkey"
+    int "Fixed BLE passkey"
+    depends on DEAUTH_WATCH_DEV_FIXED_PASSKEY
     range 0 999999
     default 123456
     help
-        Six digits the phone must type to write the config characteristic.
-        The board has no screen. It tells the phone it can display a
-        passkey, and it injects this number. The serial log prints it
-        so you can type it.
-        123456 is only a placeholder so the project builds. Change it
-        before you use a board. sdkconfig is gitignored. Do not commit
-        a passkey you actually rely on.
+        Used only when the fixed-passkey option above is on.
+        123456 is a placeholder for the bench. Do not ship a release
+        with this option enabled.
 
 endmenu

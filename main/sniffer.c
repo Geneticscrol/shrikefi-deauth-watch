@@ -93,6 +93,7 @@ static void wifi_rx(void *buf, wifi_promiscuous_pkt_type_t type)
     }
     ev.channel = radio_ch;
     ev.rssi = (int8_t)pkt->rx_ctrl.rssi;
+    ev.security = parsed.security;
     if (xQueueSend(s_queue, &ev, 0) != pdTRUE) {
         note_drop();
     }

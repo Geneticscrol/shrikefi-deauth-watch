@@ -1,4 +1,5 @@
 #include "ble_svc.h"
+#include "cli.h"
 #include "runtime.h"
 #include "rx_only.h"
 
@@ -24,6 +25,7 @@ void app_main(void)
         .read_status = runtime_write_status,
         .read_alert = runtime_write_alert,
         .read_config = runtime_write_config,
+        .read_history = runtime_write_history,
         .write_config = runtime_apply_json,
         .ctx = NULL,
     };
@@ -44,4 +46,6 @@ void app_main(void)
     ESP_LOGI(TAG, "alert %s", WATCH_UUID_ALERT);
     ESP_LOGI(TAG, "status %s", WATCH_UUID_STATUS);
     ESP_LOGI(TAG, "config %s", WATCH_UUID_CONFIG);
+    ESP_LOGI(TAG, "history %s", WATCH_UUID_HISTORY);
+    cli_start();
 }
