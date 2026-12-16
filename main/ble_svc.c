@@ -3,15 +3,22 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <inttypes.h>
+
+#include "driver/gpio.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "host/ble_gap.h"
 #include "host/ble_hs.h"
+#include "host/ble_sm.h"
 #include "host/ble_store.h"
 #include "host/ble_uuid.h"
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
+#include "nvs.h"
+#include "sdkconfig.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 
@@ -51,6 +58,70 @@ static char s_name[21];
 
 void ble_store_config_init(void);
 
+/* BOOT is GPIO0, the strapping button. Held low at startup means erase
+ * NimBLE's bond namespace only. The watch config namespace is left alone.
+ * FPGA pins are not touched. */
+static void maybe_clear_bonds(void)
+{
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << GPIO_NUM_0,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    nvs_handle_t h;
+    esp_err_t err;
+
+    gpio_config(&io);
+    if (gpio_get_level(GPIO_NUM_0) != 0) {
+        return;
+    }
+    err = nvs_open("nimble_bond", NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW(TAG, "BOOT held, no BLE bonds stored");
+        return;
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "BOOT held, bond store not opened: %s", esp_err_to_name(err));
+        return;
+    }
+    nvs_close(h);
+    err = nvs_open("nimble_bond", NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "BOOT held, bond store not opened: %s", esp_err_to_name(err));
+        return;
+    }
+    nvs_erase_all(h);
+    nvs_commit(h);
+    nvs_close(h);
+    ESP_LOGW(TAG, "BOOT held, BLE bonds erased");
+}
+
+static int passkey_value(uint32_t *out)
+{
+    int key = CONFIG_DEAUTH_WATCH_BLE_PASSKEY;
+    if (key < 0 || key > 999999) {
+        return -1;
+    }
+    *out = (uint32_t)key;
+    return 0;
+}
+
+/* Config reads and writes need an encrypted, MITM-authenticated link.
+ * The stack also enforces the characteristic flags before this runs. */
+static int require_paired(uint16_t conn_handle)
+{
+    struct ble_gap_conn_desc desc;
+    if (ble_gap_conn_find(conn_handle, &desc) != 0 || !desc.sec_state.authenticated) {
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+    }
+    if (!desc.sec_state.encrypted) {
+        return BLE_ATT_ERR_INSUFFICIENT_ENC;
+    }
+    return 0;
+}
+
 static int append_full(struct os_mbuf *om, const char *text)
 {
     size_t len = strlen(text);
@@ -86,6 +157,10 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
             return read_into(ctxt->om, s_cbs.read_alert);
         }
         if (attr_handle == s_config_handle) {
+            int sec = require_paired(conn_handle);
+            if (sec != 0) {
+                return sec;
+            }
             return read_into(ctxt->om, s_cbs.read_config);
         }
         return BLE_ATT_ERR_UNLIKELY;
@@ -95,8 +170,13 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
         char err[64];
         uint16_t len = 0;
         int rc;
+        int sec;
         if (s_cbs.write_config == NULL) {
             return BLE_ATT_ERR_UNLIKELY;
+        }
+        sec = require_paired(conn_handle);
+        if (sec != 0) {
+            return sec;
         }
         rc = ble_hs_mbuf_to_flat(ctxt->om, buf, BLE_WRITE_MAX, &len);
         if (rc != 0 || len > BLE_WRITE_MAX) {
@@ -132,7 +212,9 @@ static const struct ble_gatt_svc_def s_svcs[] = {
             {
                 .uuid = &UUID_CONFIG.u,
                 .access_cb = gatt_access,
-                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_READ_AUTHEN |
+                         BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP |
+                         BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_AUTHEN,
             },
             {0},
         },
@@ -233,6 +315,49 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_ADV_COMPLETE:
         start_adv();
         return 0;
+    case BLE_GAP_EVENT_ENC_CHANGE: {
+        struct ble_gap_conn_desc desc;
+        if (event->enc_change.status != 0) {
+            ESP_LOGW(TAG, "encryption failed: %d", event->enc_change.status);
+            return 0;
+        }
+        if (ble_gap_conn_find(event->enc_change.conn_handle, &desc) != 0) {
+            return 0;
+        }
+        ESP_LOGI(TAG, "link encrypted=%d authenticated=%d bonded=%d",
+                 desc.sec_state.encrypted, desc.sec_state.authenticated, desc.sec_state.bonded);
+        return 0;
+    }
+    case BLE_GAP_EVENT_PASSKEY_ACTION: {
+        struct ble_sm_io pkey;
+        uint32_t key = 0;
+        int rc;
+        memset(&pkey, 0, sizeof(pkey));
+        pkey.action = event->passkey.params.action;
+        if (event->passkey.params.action != BLE_SM_IOACT_DISP || passkey_value(&key) != 0) {
+            ESP_LOGW(TAG, "pairing refused, action %u", event->passkey.params.action);
+            if (event->passkey.params.action == BLE_SM_IOACT_NUMCMP) {
+                pkey.numcmp_accept = 0;
+                ble_sm_inject_io(event->passkey.conn_handle, &pkey);
+            }
+            return 0;
+        }
+        pkey.passkey = key;
+        ESP_LOGI(TAG, "pairing: type passkey %06" PRIu32 " on the phone", key);
+        rc = ble_sm_inject_io(event->passkey.conn_handle, &pkey);
+        if (rc != 0) {
+            ESP_LOGW(TAG, "passkey not accepted: %d", rc);
+        }
+        return 0;
+    }
+    case BLE_GAP_EVENT_REPEAT_PAIRING: {
+        struct ble_gap_conn_desc desc;
+        if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0) {
+            ble_store_util_delete_peer(&desc.peer_id_addr);
+        }
+        ESP_LOGI(TAG, "phone asked to pair again, old bond dropped");
+        return BLE_GAP_REPEAT_PAIRING_RETRY;
+    }
     default:
         return 0;
     }
@@ -322,6 +447,8 @@ int ble_svc_start(const char *name, const ble_svc_cbs_t *cbs)
     memcpy(s_name, name, n);
     s_name[n] = '\0';
 
+    maybe_clear_bonds();
+
     err = nimble_port_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "nimble init failed: %s", esp_err_to_name(err));
@@ -331,10 +458,23 @@ int ble_svc_start(const char *name, const ble_svc_cbs_t *cbs)
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.gatts_register_cb = on_register;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
-    ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
-    ble_hs_cfg.sm_bonding = 0;
-    ble_hs_cfg.sm_mitm = 0;
-    ble_hs_cfg.sm_sc = 0;
+    /* DisplayOnly: the phone types the passkey. No Just Works, no legacy
+     * fallback. Bonds are stored so a reboot does not ask again. */
+    ble_hs_cfg.sm_io_cap = BLE_HS_IO_DISPLAY_ONLY;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 1;
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_sc_only = 1;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    {
+        uint32_t key = 0;
+        if (passkey_value(&key) != 0) {
+            ESP_LOGE(TAG, "menuconfig passkey is out of range, pairing will be refused");
+        } else {
+            ESP_LOGI(TAG, "BLE passkey is %06" PRIu32 " (change the menuconfig default before you rely on this board)", key);
+        }
+    }
 
     ble_svc_gap_init();
     ble_svc_gatt_init();

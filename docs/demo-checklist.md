@@ -15,7 +15,11 @@ Do not describe or show a way to generate deauth frames in the video. If you alr
 - [ ] nRF Connect scanner on the OnePlus 11, with `ShrikeFi-Watch` in the list.
 - [ ] nRF Connect connected, status characteristic expanded, JSON readable (`mode`, `channel`, counters, `uptime`, `version`).
 - [ ] nRF Connect with notify turned on for the alert characteristic, and one JSON notify visible (`type`, `channel`, `bssid`, `ssid`, `count`, `rssi`, `uptime`).
-- [ ] Optional: the config characteristic after a small write, and the value read back, so it is obvious the threshold or channel list changed.
+- [ ] Optional: the config characteristic after a paired write, and the value read back, so it is obvious the threshold or channel list changed.
+- [ ] nRF Connect showing a rejected config write before pairing. The error should read Insufficient Authentication or Insufficient Encryption, and the value should be unchanged.
+- [ ] The Android pairing dialog on the OnePlus 11, with the passkey field visible. If you changed the passkey away from the placeholder, cover the digits.
+- [ ] Serial log after pairing: `link encrypted=1 authenticated=1 bonded=1`.
+- [ ] After a reboot, nRF Connect writing config again without a new passkey prompt, so the bond is still there.
 - [ ] GitHub Actions run for this repo, test job and build job both green.
 - [ ] GitHub Release page after you push a `v*` tag, with `shrikefi-deauth-watch.bin` in the assets. The release job only runs once the workflow is on `main` and the tag is pushed, so this shot comes after review.
 

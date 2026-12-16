@@ -78,4 +78,17 @@ config DEAUTH_WATCH_BLE_NAME
         Name shown in nRF Connect. Kept to 20 characters in the firmware
         so it fits in the advertising packet.
 
+config DEAUTH_WATCH_BLE_PASSKEY
+    int "BLE pairing passkey"
+    range 0 999999
+    default 123456
+    help
+        Six digits the phone must type to write the config characteristic.
+        The board has no screen. It tells the phone it can display a
+        passkey, and it injects this number. The serial log prints it
+        so you can type it.
+        123456 is only a placeholder so the project builds. Change it
+        before you use a board. sdkconfig is gitignored. Do not commit
+        a passkey you actually rely on.
+
 endmenu

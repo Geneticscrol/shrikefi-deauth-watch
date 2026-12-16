@@ -115,6 +115,7 @@ Chip settings for that image: esp32s3, 4 MB flash, DIO, 80 MHz.
 | Twin BSSIDs | 2 | Same SSID from this many BSSIDs that are not allowlisted. |
 | Allowlist | empty | See below. |
 | BLE name | `ShrikeFi-Watch` | Truncated to 20 characters on the air. |
+| BLE passkey | `123456` | Placeholder. Change it before you use a board. See Pairing. |
 
 A longer channel list means less time on each channel, so a short burst is easier to miss. If you know your AP is on channel 6, a list of just `6` will see more of it.
 
@@ -126,7 +127,7 @@ MyWifi=aa:bb:cc:dd:ee:ff,11:22:33:44:55:66;Other=02:00:00:00:00:01
 
 Up to 8 SSIDs, 4 MAC addresses each, 180 characters. SSIDs cannot contain `=`, `;`, or a comma. An empty allowlist turns off the rogue-BSSID check. The "same name, several BSSIDs" check still runs. If you have a mesh or a repeater, list every real BSSID or your own network looks like a twin.
 
-You can change the same knobs from the phone. Write a JSON object to the config characteristic (details below). A write changes RAM immediately. Add `"save":1` (or `true`) to keep it in NVS across reboot. `{"reset":1}` drops the saved copy and goes back to the menuconfig defaults. `reset` wins if you send other fields in the same object.
+You can change the same knobs from the phone after it has paired. Write a JSON object to the config characteristic (details below). A write changes RAM immediately. Add `"save":1` (or `true`) to keep it in NVS across reboot. `{"reset":1}` drops the saved copy and goes back to the menuconfig defaults. `reset` wins if you send other fields in the same object. A write from a phone that has not paired is rejected.
 
 One BLE write is small (240 bytes). Set the allowlist in its own write if you are also changing the channel list.
 
@@ -134,14 +135,14 @@ Changing the threshold, window, cooldown, or twin minimum restarts the flood cou
 
 ## BLE
 
-The board advertises as `ShrikeFi-Watch` (or whatever name you set). One primary service, three characteristics. No pairing. Anyone in BLE range can connect and read the alerts, and the alerts contain SSIDs and BSSIDs, so do not run it somewhere you would rather keep those names private.
+The board advertises as `ShrikeFi-Watch` (or whatever name you set). One primary service, three characteristics. Anyone in BLE range can connect and read the alerts, and the alerts contain SSIDs and BSSIDs, so do not run it somewhere you would rather keep those names private. Reading or writing the config characteristic needs pairing. Alert and status do not.
 
 | Characteristic | UUID | Access |
 | --- | --- | --- |
 | Service | `8a1c0001-4e57-4b21-9c30-5f1a2b3c4d5e` | |
-| Alert | `8a1c0002-4e57-4b21-9c30-5f1a2b3c4d5e` | read, notify |
-| Status | `8a1c0003-4e57-4b21-9c30-5f1a2b3c4d5e` | read |
-| Config | `8a1c0004-4e57-4b21-9c30-5f1a2b3c4d5e` | read, write |
+| Alert | `8a1c0002-4e57-4b21-9c30-5f1a2b3c4d5e` | read, notify, no pairing |
+| Status | `8a1c0003-4e57-4b21-9c30-5f1a2b3c4d5e` | read, no pairing |
+| Config | `8a1c0004-4e57-4b21-9c30-5f1a2b3c4d5e` | read and write, encrypted and authenticated |
 
 The service UUID is also in the scan response. The name is in the advertising packet.
 
@@ -175,9 +176,37 @@ Config read, and the shape of a write:
 {"threshold":10,"window_ms":5000,"dwell_ms":250,"cooldown_ms":15000,"hold_ms":3000,"twin_min":2,"channels":"1,6,11","allow":""}
 ```
 
-A write can send one field. Unknown keys are ignored. A value outside the menuconfig range is rejected and nothing changes. nRF Connect should be set to a text write, not a byte array.
+A write can send one field. Unknown keys are ignored. A value outside the menuconfig range is rejected and nothing changes. nRF Connect should be set to a text write, not a byte array. Use a write with response when you want to see the error code. A write without response is still rejected, but the phone may not show the ATT error.
 
 Android usually raises the ATT MTU after connect. The alert JSON is about 120 to 180 bytes, so subscribe after the connection settles. If a notify looks cut off, disconnect, connect again, and check the serial log for the `mtu` line. This build asks for 256.
+
+## Pairing
+
+Alert and status stay open, so you can watch the board without typing anything. The config characteristic is the one that changes detection and holds the allowlist, so both the read and the write need an encrypted, authenticated link.
+
+The board has no screen and no keyboard. It advertises IO capability DisplayOnly and uses LE Secure Connections with man-in-the-middle protection and bonding. Legacy pairing is turned off. When the phone starts pairing, the board injects the passkey from menuconfig and the phone is the keyboard. You type the six digits there.
+
+The default passkey is `123456`. That number is a placeholder so the project builds. Change it before you rely on a board. `sdkconfig` is gitignored. Do not commit a passkey you actually use.
+
+Change it with `idf.py menuconfig`, under Deauth Watch, BLE pairing passkey. Save, rebuild, and flash. A phone that already bonded keeps the old keys until you clear the bond. The new passkey is asked the next time a phone pairs.
+
+The serial log prints the passkey once when BLE starts (`BLE passkey is ......`) and again when pairing starts (`pairing: type passkey ......`). That log line is how you see the number. The board does not print it on a display.
+
+On the OnePlus 11, in nRF Connect:
+
+1. Connect to `ShrikeFi-Watch`.
+2. Read Status. That works with no pairing.
+3. Before pairing, write the config characteristic with a response (the write button, not the write-without-response button). The value must not change. The error should be Insufficient Authentication (`0x05`) if this phone has never bonded, or Insufficient Encryption (`0x0f`) if a bond exists but the link is not encrypted yet.
+4. Android should then ask you to pair. If it does not, open the nRF Connect menu for the connection and choose Bond. Type the six digits from the serial log.
+5. The serial log should then say `link encrypted=1 authenticated=1 bonded=1`. Write the config again. A small object such as `{"dwell_ms":300}` should stick. Read the characteristic back to confirm.
+
+A normal reboot keeps the bond. The next connection from that phone encrypts with the stored keys and does not ask for the passkey again. `idf.py erase-flash` wipes the bonds and the saved watch config together.
+
+Clear the bond on the phone: Settings, Bluetooth, the gear next to `ShrikeFi-Watch`, Forget. Disconnect in nRF Connect as well.
+
+Clear the bond on the board: hold the BOOT button and tap reset, or hold BOOT while you plug in the USB cable. Let go after the serial log says `BOOT held, BLE bonds erased`. That deletes the `nimble_bond` namespace only. The watch settings you saved over BLE stay. Clear the phone too, or it will try the old keys.
+
+If the phone starts pairing again while a bond is still stored, the board drops that one bond and asks for the passkey. The new pairing still needs the passkey. If a retry gets stuck, clear both sides and pair once more.
 
 ## LED
 
@@ -253,7 +282,7 @@ The release job is part of the workflow file. It runs after that file is on `mai
 
 Evil twin, on your own gear: set the second phone's hotspot SSID to the same name as your own router, for a minute, near the board. Within a few hop cycles the serial log and the notify should show `evil_twin`. Turn the hotspot off when you are done.
 
-Rogue BSSID: put your router's real BSSID in the allowlist (it is on the sticker, or in the router's admin page) for that same SSID, save it, then start your own hotspot with the same SSID. The hotspot's BSSID is not on the list, so the type should be `rogue_bssid`.
+Rogue BSSID: put your router's real BSSID in the allowlist (it is on the sticker, or in the router's admin page) for that same SSID, save it, then start your own hotspot with the same SSID. That save is a config write, so pair first. The Pairing section has the OnePlus steps. The hotspot's BSSID is not on the list, so the type should be `rogue_bssid`.
 
 If both of your own access points share a name on purpose (a mesh, a repeater), list every BSSID. Otherwise the board will keep alerting, which is what it is supposed to do when it cannot tell them apart.
 
@@ -273,4 +302,4 @@ Shot list for the submission video and photos: [docs/demo-checklist.md](docs/dem
 
 ## What is not proven on a board yet
 
-CI compiles this for ESP32-S3 and runs the host tests. I have not flashed a Shrike-Fi from this repo in CI, and there is no on-air capture checked in. The first flash, the LED, the BLE notify on the OnePlus 11, and a real beacon from your own AP are still bench tests. Expect to fix a pin or a log line if the hardware disagrees with Cloakshrike's notes. The detection counts themselves are what `test/host/run.sh` covers.
+CI compiles this for ESP32-S3 and runs the host tests. I have not flashed a Shrike-Fi from this repo in CI, and there is no on-air capture checked in. The first flash, the LED, the BLE notify on the OnePlus 11, and a real beacon from your own AP are still bench tests. So are the pairing prompt in nRF Connect, a config write rejected before pairing, and a bond that is still there after a reboot. Expect to fix a pin or a log line if the hardware disagrees with Cloakshrike's notes. The detection counts themselves are what `test/host/run.sh` covers.
