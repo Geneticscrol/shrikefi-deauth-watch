@@ -1,6 +1,6 @@
 # Changelog
 
-The version string in the firmware is `WATCH_FW_VERSION` in `components/watch_core/include/watch_core.h`. Nothing here has been tagged on `main` yet. A `v*` tag on `main` is what makes GitHub Actions attach a release binary. See the README.
+The version string in the firmware is `WATCH_FW_VERSION` in `components/watch_core/include/watch_core.h`. Tag [`v0.2.0`](https://github.com/Geneticscrol/shrikefi-deauth-watch/releases/tag/v0.2.0) is published on `main` with the five release assets. A later `v*` tag on `main` attaches a new release the same way. See the README.
 
 ## 0.2.0
 

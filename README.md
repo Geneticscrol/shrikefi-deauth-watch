@@ -93,7 +93,7 @@ The other USB-C port is a USB-UART bridge. Logs and the CLI come out of the nati
 
 ## Quick start
 
-After this firmware is merged to `main`, a tag such as `v0.2.0` makes GitHub Actions attach `shrikefi-deauth-watch.bin` to the release. That file is the bootloader, the partition table, and the app. Flash it by itself at offset `0x0`.
+[Release v0.2.0](https://github.com/Geneticscrol/shrikefi-deauth-watch/releases/tag/v0.2.0) is on `main` and publishes five assets, including the merged image `shrikefi-deauth-watch.bin`. That file is the bootloader, the partition table, and the app. Flash it by itself at offset `0x0`.
 
 ```sh
 python -m esptool --chip esp32s3 -p COM3 -b 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size 8MB 0x0 shrikefi-deauth-watch.bin
@@ -101,7 +101,9 @@ python -m esptool --chip esp32s3 -p COM3 -b 460800 write_flash --flash_mode dio 
 
 Use your own serial port in place of `COM3`. Chip settings: esp32s3, 8 MB flash, DIO, 80 MHz.
 
-The same merged file is what the web flasher should take. The page is [shrikefi-webflasher](https://geneticscrol.github.io/shrikefi-webflasher/). It goes live once that repo's pull request is merged. Until then, use esptool.
+The same merged file is what the web flasher takes. The page is [shrikefi-webflasher](https://geneticscrol.github.io/shrikefi-webflasher/), with a `shrikefi-deauth-watch` preset for `v0.2.0`. You can flash from there in Chrome or Edge, or with esptool as above.
+
+The browser dashboard that talks to the board over Web Bluetooth is [dashboard.html](https://geneticscrol.github.io/shrikefi-webflasher/dashboard.html). Status and alerts work without pairing. History needs a paired link. I have not connected that page to a board yet. See [Limitations](#limitations).
 
 Open a serial monitor on the same port, read the boot log, and cover the passkey if you take a photo. The prompt is `watch> `.
 
@@ -254,7 +256,7 @@ A BLE read is capped. If every alert does not fit, the object ends with `"trunca
 
 Android usually raises the MTU after connect. An alert is about 140 to 220 bytes once `boot` is included, and a bit more for `confidence`. Subscribe after the connection settles. If a notify looks cut off, disconnect, connect again, and check the serial log for the `mtu` line.
 
-There is a browser page, `dashboard.html`, in [shrikefi-webflasher](https://github.com/Geneticscrol/shrikefi-webflasher). It parses this schema 2 JSON. I have not connected that page to this board.
+The live browser dashboard is [dashboard.html](https://geneticscrol.github.io/shrikefi-webflasher/dashboard.html). It parses this schema 2 JSON over Web Bluetooth. Status and alerts stay open. History needs pairing. I have not connected that page to this board yet.
 
 ## Pairing
 
@@ -374,7 +376,7 @@ CC=gcc test/host/run.sh
 
 ## Release
 
-Merge to `main` first. The workflow file has to be on `main` before a tag does anything. Then push a tag such as `v0.2.0`. The release job attaches:
+[v0.2.0](https://github.com/Geneticscrol/shrikefi-deauth-watch/releases/tag/v0.2.0) is already on `main` and publishes these five assets:
 
 | Asset | Flash offset |
 | --- | --- |
@@ -384,7 +386,7 @@ Merge to `main` first. The workflow file has to be on `main` before a tag does a
 | `shrikefi-deauth-watch-app.bin` | `0x10000` |
 | `flash_layout.txt` | the same offsets, and the 8 MB DIO 80 MHz settings |
 
-This repository has not been tagged yet.
+A later release works the same way: merge to `main` first so the workflow file is there, then push a `v*` tag. The release job attaches the files above.
 
 ## Bench results
 
@@ -396,7 +398,7 @@ That same image raised false `beacon_flood` and `evil_twin` alerts on ordinary a
 
 After commit `628c1d5`, a 2 minute soak in the same room had zero beacon-flood alerts and zero evil-twin alerts, and it caught one real `deauth_flood` on channel 1.
 
-Still not tested on this board: a paired config write from a phone, and the LED patterns. I have not checked the air with a second sniffer, and I have not opened the web dashboard against this board.
+Still not tested on this board: a paired config write from a phone, and the LED patterns. I have not checked the air with a second sniffer, and I have not opened the [browser dashboard](https://geneticscrol.github.io/shrikefi-webflasher/dashboard.html) against this board.
 
 ## Limitations
 
@@ -409,7 +411,7 @@ Still not tested on this board: a paired config write from a phone, and the LED 
 - BLE notifications are not encrypted. They include SSIDs and BSSIDs.
 - A connected phone shares the antenna with the sniffer, so some frames are missed.
 - The image header is 8 MB. A 4 MB module will not boot it.
-- LED patterns, a paired phone config write, a second-sniffer check, and the browser dashboard are not proven on hardware. The shot list for a later video is [docs/demo-checklist.md](docs/demo-checklist.md).
+- LED patterns, a paired phone config write, a second-sniffer check, and the [browser dashboard](https://geneticscrol.github.io/shrikefi-webflasher/dashboard.html) are not proven on hardware. The shot list for a later video is [docs/demo-checklist.md](docs/demo-checklist.md).
 
 ## Test only on networks you own
 
